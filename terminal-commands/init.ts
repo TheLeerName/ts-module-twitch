@@ -1,4 +1,4 @@
-import TerminalCommands, { readline } from "../../../terminal-commands/index.js";
+import Core, { type readline } from "../../../index.js";
 import Module from "../index.js";
 
 import * as Twitch from "twitch.ts";
@@ -39,6 +39,8 @@ async function clientSecretPart(rl: readline.Interface) {
 }
 
 async function authorizePart() {
+	Module.emit("beforeFirstTokenValidation", Module);
+
 	const time = Date.now();
 	const redirectURLString = `${Module.redirect_url.protocol}//${Module.redirect_url.hostname}${Module.redirect_url.port.length > 0 ? `:${Module.redirect_url.port}` : ""}`;
 	const code = await new Promise<string>(resolve => {
@@ -107,43 +109,39 @@ async function authorizePart() {
 	console.log(`Saved!`);
 }
 
-export const twitchInitName = "twitch:init";
-
-export default () => {
-	TerminalCommands.registerWithReadlineInterface(twitchInitName, async(argv, rl) => {
-		await Module.load();
-		if (argv.length > 0) {
-			if (argv.includes("client_id")) {
-				await clientIDPart(rl);
-				console.log("");
-			}
-		} else {
-			if (Module.authorization.client_id.length < 1)
-				await clientIDPart(rl);
-			else {
-				if ((await rl.question("Edit Twitch API client ID? (y/n): ")).toLowerCase() === "y")
-					await clientIDPart(rl);
-			}
+export default Core.terminalCommands.registerWithReadlineInterface("twitch:init", async(argv, rl) => {
+	await Module.load();
+	if (argv.length > 0) {
+		if (argv.includes("client_id")) {
+			await clientIDPart(rl);
 			console.log("");
 		}
+	} else {
+		if (Module.authorization.client_id.length < 1)
+			await clientIDPart(rl);
+		else {
+			if ((await rl.question("Edit Twitch API client ID? (y/n): ")).toLowerCase() === "y")
+				await clientIDPart(rl);
+		}
+		console.log("");
+	}
 
-		if (argv.length > 0) {
-			if (argv.includes("client_secret")) {
-				await clientSecretPart(rl);
-				console.log("");
-			}
-		} else {
-			if (Module.authorization.client_secret.length < 1)
-				await clientSecretPart(rl);
-			else {
-				if ((await rl.question("Edit Twitch API client secret? (y/n): ")).toLowerCase() === "y")
-					await clientSecretPart(rl);
-			}
+	if (argv.length > 0) {
+		if (argv.includes("client_secret")) {
+			await clientSecretPart(rl);
 			console.log("");
 		}
+	} else {
+		if (Module.authorization.client_secret.length < 1)
+			await clientSecretPart(rl);
+		else {
+			if ((await rl.question("Edit Twitch API client secret? (y/n): ")).toLowerCase() === "y")
+				await clientSecretPart(rl);
+		}
+		console.log("");
+	}
 
-		await authorizePart();
+	await authorizePart();
 
-		return true;
-	});
-};
+	return true;
+});

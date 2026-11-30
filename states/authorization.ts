@@ -27,8 +27,7 @@ export class AuthorizationState {
 		});
 		if (!result.ok) {
 			this.refresh_token = "";
-			await Module.data.save(true);
-			await Module.fatalWithDisabling(`Refreshing token was failed`, {error: `${result.status}: ${result.message}`})
+			Module.fatalWithDisabling(`Refreshing token was failed`, {error: `${result.status}: ${result.message}`})
 			return;
 		}
 
@@ -47,15 +46,13 @@ export class AuthorizationState {
 				await this.validate();
 			return;
 		}
-		if (result.user_id == null) {
+		if (result.user_id == null || result.login == null) {
 			this.refresh_token = "";
-			await Module.data.save(true);
-			return await Module.fatalWithDisabling(`Validating token was failed`, {error: `Gotten token is not user access token`});
+			return Module.fatalWithDisabling(`Validating token was failed`, {error: `Gotten token is not user access token`});
 		}
 		if ((result.scopes ?? []).sort().join("") !== Module.scopes.sort().join("")) {
 			this.refresh_token = "";
-			await Module.data.save(true);
-			return await Module.fatalWithDisabling(`Validating token was failed`, {error: `Gotten token has incorrect scopes`});
+			return Module.fatalWithDisabling(`Validating token was failed`, {error: `Gotten token has incorrect scopes`});
 		}
 
 		this.user_id = result.user_id;
@@ -79,6 +76,31 @@ export class AuthorizationState {
 				delay += parseInt(ratelimitResetString) * 1000 - Date.now();
 			await new Promise<void>(resolve => setTimeout(resolve, delay));
 			return this.request(func, params);
+		}
+
+		// forward paginating
+		if (result.ok) {
+			const data = (result as any).data;
+			const pagination = (result as any).data?.pagination;
+			const isCursor = typeof pagination === "object"
+			const cursor = isCursor ? pagination.cursor : pagination;
+
+			if (Array.isArray(data) && data.length > 0 && typeof cursor === "string") {
+				const nextPage = await this.request(func, {...params, after: cursor});
+
+				if (nextPage.ok) {
+					if (isCursor) {
+						(result as any).data.pagination ??= {};
+						(result as any).data.pagination.cursor = cursor;
+					}
+					else
+						(result as any).data.pagination = cursor;
+					result.headers = nextPage.headers;
+
+					const nextData = (nextPage as any).data;
+					if (nextData.length > 0) data.push(...nextData);
+				}
+			}
 		}
 		return result;
 	}

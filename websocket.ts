@@ -1,6 +1,9 @@
 import Module from "./index.js";
+import TerminalCommandInit from "./terminal-commands/init.js";
 
 import * as Twitch from "twitch.ts";
+
+export type RequestBody = Twitch.EventSub.RequestBody & { transport: Twitch.EventSub.TransportWebSocket; };
 
 export default class WebSocket extends Twitch.EventSub.WebSocket {
 	readonly subscriptions: [string, Twitch.EventSub.RequestBody][] = [];
@@ -24,35 +27,52 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 			}
 		});
 		this.on("revocation", message => {
-			if (message.payload.subscription.status === "authorization_revoked")
-				Module.fatalWithDisabling("Owner of access token has revoked the authorization");
-			else if (message.payload.subscription.status === "user_removed")
-				Module.fatalWithDisabling("Broadcaster or chatting user was banned");
+			if (message.payload.subscription.status === "authorization_revoked") {
+				Module.authorization.refresh_token = "";
+				Module.fatalWithDisablingSync(`Owner of access token has revoked the authorization, reauthorize app with "node index.js ${TerminalCommandInit.name}"`);
+			}
+			else if (message.payload.subscription.status === "user_removed") {
+				const user_ids: string[] = [];
+				for (const [n, v] of Object.entries(message.payload.subscription.condition)) {
+					if (n === "broadcaster_user_id" || n === "moderator_user_id" || n === "user_id")
+						user_ids.push(v);
+				}
+				Module.users.fetch(user_ids).then(users => {
+					// TODO: check if one of fields of condition must be equals to user_id of token, if yes do fatalWithDisablingSync with it
+					Module.log.warn("The user in the condition object is no longer a Twitch user", {args: {...message.payload.subscription}});
+					this.open();
+				});
+				this.close();
+			}
 			else if (message.payload.subscription.status === "version_removed")
-				Module.fatalWithDisabling(`${message.payload.subscription.type} with version ${message.payload.subscription.version} is no longer supported`);
+				Module.fatalWithDisablingSync(`${message.payload.subscription.type} with version ${message.payload.subscription.version} is no longer supported`);
 		});
 	}
 
-	async subscribeToEvent<Condition extends {} = {}>(event: (condition: Condition, transport: Twitch.EventSub.Transport) => Twitch.EventSub.RequestBody, condition: Condition) {
+	makeEvent<Condition extends {} = {}>(event: (condition: Condition, transport: Twitch.EventSub.Transport) => Twitch.EventSub.RequestBody, condition: Condition) {
+		return event(condition, {method: "websocket", session_id: this.session.id}) as RequestBody;
+	}
+
+	async subscribeToEvent(data: RequestBody) {
 		if (!this.opened) {
 			this.open();
 			await new Promise<void>(resolve => this.once("session_welcome", message => resolve()));
 		}
 
-		const data = event(condition, {method: "websocket", session_id: this.session.id});
+		data.transport.session_id = this.session.id;
 		const result = await Module.authorization.request(Twitch.Helix.CreateEventSubSubscription.axiosRequest, {data});
 		if (!result.ok)
 			return Module.fatalWithDisabling(`Subscribing to event ${data.type} failed`, {args: {condition: data.condition}});
 
 		this.total_cost = result.total_cost;
 		this.open();
-		return this.subscriptions.push([result.data[0].id, data]);
+		return this.subscriptions.push([result.data[0].id, data]) - 1;
 	}
 
 	async unsubscribeFromEvent(index: number): Promise<Twitch.Response<{}, Twitch.ResponseBodyError>> {
-		const [id, data] = this.subscriptions[index];
-		if (!id)
+		if (this.subscriptions[index] == null)
 			return {ok: false, status: 404, message: "not found", headers: {}};
+		const [id, data] = this.subscriptions[index];
 
 		const result = await Module.authorization.request(Twitch.Helix.DeleteEventSubSubscription.axiosRequest, {id});
 		if (!result.ok)

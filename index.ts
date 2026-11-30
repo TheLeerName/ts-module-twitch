@@ -1,16 +1,27 @@
 import * as Core from "../../index.js";
-import { AuthorizationState } from "./states/authorization.js";
 import WebSocket from "./websocket.js";
-import TerminalCommandInit, { twitchInitName } from "./terminal-commands/init.js";
+import { AuthorizationState } from "./states/authorization.js";
+import { StreamStateManager, type StreamStatePreviousValues } from "./managers/stream.js";
+import { UserStateManager, type UserStatePreviousValues } from "./managers/user.js";
+import type { UserState, UserStateCached } from "./states/user.js";
+import type { StreamState, StreamStateCached } from "./states/stream.js";
+import TerminalCommandInit from "./terminal-commands/init.js";
 
 import * as Twitch from "twitch.ts";
-import axiosRetry from "axios-retry";
-import axios from "axios";
+import * as rax from "retry-axios";
 import { EventEmitter } from "node:events";
 
-interface ModuleEvents {
-	/** Calls after twitch access token validation */
-	initialized: () => void;
+export interface ModuleEvents {
+	/** Put all your needed scopes here! */
+	beforeFirstTokenValidation: (twitch: Module) => void;
+	afterFirstTokenValidation: (twitch: Module) => void;
+	disabled: () => void;
+	usersAvailable: (users: UserStateCached[]) => void;
+	usersUnavailable: (user: UserState[]) => void;
+	usersUpdate: (users: [UserStateCached, UserStatePreviousValues][]) => void;
+	streamsLive: (streams: StreamStateCached[]) => void;
+	streamsOffline: (streams: StreamState[]) => void;
+	streamsUpdate: (streams: [StreamStateCached, StreamStatePreviousValues][]) => void;
 }
 
 export class Module extends EventEmitter implements Core.IModule {
@@ -19,27 +30,41 @@ export class Module extends EventEmitter implements Core.IModule {
 	readonly core!: Core.Core;
 	readonly log!: Core.ModuleLogFunctions;
 	readonly authorization!: AuthorizationState;
+	readonly users!: UserStateManager;
+	readonly streams!: StreamStateManager;
 
 	readonly redirect_url = new URL("http://localhost:44026");
-	readonly scopes: string[] = [];
 	readonly ws: WebSocket = new WebSocket();
+
+	readonly scopes: string[] = [];
+	addScopes(...scopes: string[]) {
+		for (const scope of scopes) if (!this.scopes.includes(scope)) this.scopes.push(scope);
+		return this;
+	}
 
 	constructor() {
 		super();
 		//throw new Error("nope.");
 
-		TerminalCommandInit();
+		TerminalCommandInit;
 	}
 
 	async load() {
-		// init axios-retry
-		axiosRetry(axios, { retryDelay: axiosRetry.exponentialDelay });
+		// init retry-axios
+		(Twitch.axiosInstance.defaults as any).raxConfig = {
+			backoffType: 'exponential',
+			maxRetryDelay: 5000,
+			retry: Number.MAX_VALUE,
+		};
+		rax.attach(Twitch.axiosInstance as any);
 
 		Core.default.modules.setReadonlyFields(this, {
 			data: new Data(this),
 			core: Core.default,
 			log: Core.default.log.makeFunctions(this.name),
 			authorization: new AuthorizationState(),
+			users: new UserStateManager(),
+			streams: new StreamStateManager(),
 		});
 		this.data.initialize();
 	}
@@ -50,18 +75,32 @@ export class Module extends EventEmitter implements Core.IModule {
 			throw new Error("Module was disabled, check logs");
 
 		await this.data.checkRequiredFields();
+		this.emit("beforeFirstTokenValidation", this);
 		await this.authorization.validate();
-		this.emit("initialized");
+		this.emit("afterFirstTokenValidation", this);
+
+		/*const result = await this.users.search({query: "bratishkinoff", first: 5});
+		await this.streams.fetch(result.map(u => u.id));
+		for (const user of result) {
+			console.log(`  ${JSON.stringify({...user, ...user.stream})}`);
+		}*/
 	}
 
 	isDisabled() {
 		return this.data.disabled;
 	}
 
-	async fatalWithDisabling(msg: any, options?: Parameters<typeof this.log.fatal>[1]) {
+	async fatalWithDisabling(msg: any, options?: Parameters<typeof this.log.fatal>[1]): Promise<never> {
 		this.data.disabled = true;
 		await this.data.save(true);
-		return this.log.fatal(msg, options);
+		this.log.fatal(msg, options);
+		return undefined as never;
+	}
+
+	fatalWithDisablingSync(msg: any, options?: Parameters<typeof this.log.fatal>[1]): never {
+		this.data.disabled = true;
+		this.data.save(true).then(() => this.log.fatal(msg, options));
+		return undefined as never;
 	}
 
 	translateToRU_gameName(gameName: string): string {
@@ -80,7 +119,7 @@ export class Module extends EventEmitter implements Core.IModule {
 		}
 	}
 
-	getVODSavingTime(broadcasterType?: Twitch.Helix.GetUsers.ResponseBody["data"][0]["broadcaster_type"]): number {
+	getVODSavingTime(broadcasterType?: Twitch.Helix.GetUsers.User["broadcaster_type"]): number {
 		switch(broadcasterType) {
 			case "partner":   return 5184000000; // 60 days in ms
 			case "affiliate": return 1209600000; // 14 days in ms
@@ -139,14 +178,20 @@ export class Data extends Core.BaseData {
 
 	async checkRequiredFields() {
 		if (this.module.authorization.refresh_token.length < 1)
-			await this.module.fatalWithDisabling(`Saved data is malformed, please initialize module with "node index.js ${twitchInitName}"`, {error: `authorization.refresh is expected as non-empty string`});
+			return this.module.fatalWithDisabling(`Saved data is malformed, please initialize module with "node index.js ${TerminalCommandInit.name}"`, {error: `authorization.refresh is expected as non-empty string`});
 		if (this.module.authorization.client_id.length < 1)
-			await this.module.fatalWithDisabling(`Saved data is malformed, please initialize module with "node index.js ${twitchInitName}"`, {error: `authorization.id is expected as non-empty string`});
+			return this.module.fatalWithDisabling(`Saved data is malformed, please initialize module with "node index.js ${TerminalCommandInit.name}"`, {error: `authorization.id is expected as non-empty string`});
 		if (this.module.authorization.client_secret.length < 1)
-			await this.module.fatalWithDisabling(`Saved data is malformed, please initialize module with "node index.js ${twitchInitName}"`, {error: `authorization.secret is expected as non-empty string`});
+			return this.module.fatalWithDisabling(`Saved data is malformed, please initialize module with "node index.js ${TerminalCommandInit.name}"`, {error: `authorization.secret is expected as non-empty string`});
 	}
 }
 
 export default new Module();
 
+//export * from "../twitch-notifications/managers/user.js";
+export * from "./managers/stream.js";
+export * from "./managers/user.js";
 export * from "./states/authorization.js";
+export * from "./states/stream.js";
+export * from "./states/user.js";
+//export * from "./states/channel.js";
