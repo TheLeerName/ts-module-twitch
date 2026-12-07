@@ -44,8 +44,6 @@ export class Module extends EventEmitter implements Core.IModule {
 
 	constructor() {
 		super();
-		//throw new Error("nope.");
-
 		TerminalCommandInit;
 	}
 
