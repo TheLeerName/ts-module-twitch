@@ -59,7 +59,7 @@ export class AuthorizationState {
 		this.login = result.login;
 	}
 
-	async request<Parameters extends Twitch.RequestParameters = Twitch.RequestParameters, Response extends Twitch.Response<{}, Twitch.ResponseBodyError> = Twitch.Response<{}, Twitch.ResponseBodyError>>(func: (params: Parameters) => Promise<Response>, params: Omit<Parameters, "client_id" | "token">): Promise<Response> {
+	async request<Parameters extends Twitch.RequestParameters = Twitch.RequestParameters, Response extends Twitch.Data | Twitch.Error = Twitch.Data | Twitch.Error>(func: (params: Parameters) => Promise<Response>, params: Omit<Parameters, "client_id" | "token">): Promise<Response> {
 		const result = await func({
 			client_id: this.client_id,
 			token: this.token,
