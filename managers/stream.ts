@@ -1,5 +1,5 @@
 import Module from "../index.js";
-import { StreamState, type StreamStateCached } from "../states/stream.js";
+import { StreamState, type StreamStateLiveFields, type StreamStateOfflineFields } from "../states/stream.js";
 import { Helix } from "twitch.ts";
 
 export type StreamStatePreviousValues = Pick<StreamState, "live" | "gameID" | "gameName" | "title" | "tags" | "viewerCount" | "language" | "thumbnailURL">;
@@ -15,11 +15,16 @@ export class StreamStateManager/*<_StreamState extends StreamState = StreamState
 		return state;
 	}
 
-	async fetch(user_ids: string[]): Promise<Map<string, StreamState>>;
-	async fetch(user_id: string): Promise<StreamState>;
-	async fetch(user_id_or_ids: string | string[]) {
+	async fetch(user_ids: string[], force?: boolean): Promise<Map<string, StreamState & (StreamStateLiveFields | StreamStateOfflineFields)>>;
+	async fetch(user_id: string, force?: boolean): Promise<StreamState & (StreamStateLiveFields | StreamStateOfflineFields)>;
+	async fetch(user_id_or_ids: string | string[], force?: boolean) {
 		if (typeof user_id_or_ids === "string") {
 			const user_id = user_id_or_ids;
+			if (!force) {
+				const state = this.get(user_id);
+				if (state != null && state.isCached()) return state;
+			}
+
 			const result = await Module.authorization.request(Helix.GetStreams.axiosRequest, {
 				user_id: user_id, type: "live", first: 1,
 			});
@@ -29,15 +34,27 @@ export class StreamStateManager/*<_StreamState extends StreamState = StreamState
 		}
 		else {
 			const user_ids = user_id_or_ids;
+			const streams = new Map<string, StreamState & (StreamStateLiveFields | StreamStateOfflineFields)>();
 			if (user_ids.length > 0) {
+				if (!force) {
+					for (let i = 0; i < user_ids.length; i++) {
+						const stream = this.get(user_ids[i]);
+						if (stream != null && stream.isCached()) {
+							streams.set(stream.userID, stream as StreamState & (StreamStateLiveFields | StreamStateOfflineFields));
+							user_ids.splice(i, 1);
+							i--;
+						}
+					}
+				}
+
 				const result = await Module.authorization.request(Helix.GetStreams.axiosRequest, {
 					user_id: user_ids, type: "live", first: user_ids.length,
 				});
 				if (!result.ok)
 					return Module.fatalWithDisabling(`Module was disabled`, {error: `Getting livestreams information failed`, args: {user_ids, ...result}});
-				return this.setFromGetStreamsRequest(result.data);
+				return this.setFromGetStreamsRequest(result.data, streams);
 			}
-			return new Map();
+			return streams;
 		}
 	}
 
@@ -86,21 +103,22 @@ export class StreamStateManager/*<_StreamState extends StreamState = StreamState
 
 				if (state.live === false) {
 					state.live = true;
-					Module.emit("streamsLive", [state]);
+					Module.emit("streamsLive", [state as StreamState & StreamStateLiveFields]);
 				}
 			}
 			else {
 				if (state.live == true) {
 					state.live = false;
-					Module.emit("streamsOffline", [state]);
+					Module.emit("streamsOffline", [state as StreamState & StreamStateOfflineFields]);
 				}
 			}
 
 			if (Object.keys(previousValues).length > 0)
-				Module.emit("streamsUpdate", [[state, previousValues]]);
+				Module.emit("streamsUpdate", [[state as StreamState & StreamStateLiveFields, previousValues]]);
 		}
 		else {
 			if (entry != null) {
+				state
 				state.partial = false;
 				state.id = entry.id;
 				//this.userLogin = entry.user_login;
@@ -116,23 +134,23 @@ export class StreamStateManager/*<_StreamState extends StreamState = StreamState
 
 				if (state.live === false) {
 					state.live = true;
-					Module.emit("streamsLive", [state as StreamStateCached]);
+					Module.emit("streamsLive", [state as StreamState & StreamStateLiveFields]);
 				}
 			}
 			else {
 				if (state.live === true) {
 					state.live = false;
-					Module.emit("streamsOffline", [state]);
+					Module.emit("streamsOffline", [state as StreamState & StreamStateOfflineFields]);
 				}
 			}
 		}
 		return state;
 	}
-	setFromGetStreamsRequest(entries: Helix.GetStreams.Stream[]) {
-		const streams: Map<string, StreamState> = new Map();
-		const streamsLive: StreamStateCached[] = [];
-		const streamsOffline: StreamState[] = [];
-		const streamsUpdate: [StreamStateCached, StreamStatePreviousValues][] = [];
+	setFromGetStreamsRequest(entries: Helix.GetStreams.Stream[], streams?: Map<string, StreamState & (StreamStateLiveFields | StreamStateOfflineFields)>) {
+		streams ??= new Map();
+		const streamsLive: (StreamState & StreamStateLiveFields)[] = [];
+		const streamsOffline: (StreamState & StreamStateOfflineFields)[] = [];
+		const streamsUpdate: [(StreamState & StreamStateLiveFields), StreamStatePreviousValues][] = [];
 		for (const entry of entries) {
 			const state = this.getOrCreate(entry.user_id);
 			if (state.isCached()) {
@@ -178,19 +196,19 @@ export class StreamStateManager/*<_StreamState extends StreamState = StreamState
 
 					if (state.live === false) {
 						state.live = true;
-						streamsLive.push(state);
+						streamsLive.push(state as StreamState & StreamStateLiveFields);
 					}
 				}
 				else {
 					if (state.live == true) {
 						state.live = false;
-						streamsOffline.push(state);
+						streamsOffline.push(state as StreamState & StreamStateOfflineFields);
 					}
 				}
 
 				if (Object.keys(previousValues).length > 0)
-					streamsUpdate.push([state, previousValues]);
-				streams.set(state.userID, state);
+					streamsUpdate.push([state as StreamState & StreamStateLiveFields, previousValues]);
+				streams.set(state.userID, state as StreamState & (StreamStateLiveFields | StreamStateOfflineFields));
 			}
 			else {
 				if (entry != null) {
@@ -209,16 +227,16 @@ export class StreamStateManager/*<_StreamState extends StreamState = StreamState
 
 					if (state.live === false) {
 						state.live = true;
-						streamsLive.push(state as StreamStateCached);
+						streamsLive.push(state as StreamState & StreamStateLiveFields);
 					}
 				}
 				else {
 					if (state.live === true) {
 						state.live = false;
-						streamsOffline.push(state);
+						streamsOffline.push(state as StreamState & StreamStateOfflineFields);
 					}
 				}
-				streams.set(state.userID, state);
+				streams.set(state.userID, state as StreamState & (StreamStateLiveFields | StreamStateOfflineFields));
 			}
 		}
 

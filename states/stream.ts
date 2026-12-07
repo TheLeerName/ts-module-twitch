@@ -74,13 +74,19 @@ export class StreamState implements Partial<IStreamState> {
 		this.userID = userID;
 	}
 
-	isCached(): this is StreamStateCached {
-		return !this.partial;
+	isCached(): this is this & StreamStateCachedFields {
+		return (this as any).partial === false;
+	}
+	isLive(): this is this & StreamStateLiveFields {
+		return this.isCached() && this.live === true;
+	}
+	isOffline(): this is this & StreamStateOfflineFields {
+		return this.live === false;
 	}
 
 	async fetch() {
 		await this.manager.fetch(this.userID);
-		return this;
+		return this as this & (StreamStateLiveFields | StreamStateOfflineFields);
 	}
 
 	setFromGetStreamsRequestData(entry?: Helix.GetStreams.Stream) {
@@ -89,7 +95,7 @@ export class StreamState implements Partial<IStreamState> {
 	}
 }
 
-export interface StreamStateCached {
+export interface StreamStateCachedFields {
 	partial: false;
 	live: boolean;
 	id: string;
@@ -98,4 +104,12 @@ export interface StreamStateCached {
 	startedAt: string;
 	language: string;
 	thumbnailURL: string;
+}
+
+export interface StreamStateLiveFields extends StreamStateCachedFields {
+	live: true;
+}
+
+export interface StreamStateOfflineFields {
+	live: false;
 }

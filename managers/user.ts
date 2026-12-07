@@ -1,5 +1,5 @@
 import Module from "../index.js";
-import { UserState, type UserStateCached } from "../states/user.js";
+import { UserState, type UserStateAvailableFields, type UserStateUnavailableFields } from "../states/user.js";
 import { Helix } from "twitch.ts";
 
 export type UserStatePreviousValues = Pick<UserState, "login" | "name" | "type" | "broadcasterType" | "description" | "profileImage" | "offlineImage">;
@@ -24,11 +24,16 @@ export class UserStateManager/*<_ChannelState extends ChannelState = ChannelStat
 		return (options.first != null && options.first > 2) ? new UsersSearchResults().add(...result.data) : new UsersSearchResult(result.data[0]);
 	}
 
-	async fetch(ids: string[]): Promise<Map<string, UserState>>;
-	async fetch(id: string): Promise<UserState>;
-	async fetch(id_or_ids: string | string[]) {
+	async fetch(ids: string[], force?: boolean): Promise<Map<string, UserState & (UserStateAvailableFields | UserStateUnavailableFields)>>;
+	async fetch(id: string, force?: boolean): Promise<UserState & (UserStateAvailableFields | UserStateUnavailableFields)>;
+	async fetch(id_or_ids: string | string[], force?: boolean) {
 		if (typeof id_or_ids === "string") {
 			const id = id_or_ids;
+			if (!force) {
+				const user = this.get(id);
+				if (user != null && user.isCached()) return user;
+			}
+
 			const result = await Module.authorization.request(Helix.GetUsers.axiosRequest, {id});
 			if (!result.ok)
 				return Module.fatalWithDisabling(`Module was disabled`, {error: `Getting user information failed`, args: {id, ...result}});
@@ -36,13 +41,25 @@ export class UserStateManager/*<_ChannelState extends ChannelState = ChannelStat
 		}
 		else {
 			const ids = id_or_ids;
+			const users = new Map<string, UserState & (UserStateAvailableFields | UserStateUnavailableFields)>();
 			if (ids.length > 0) {
+				if (!force) {
+					for (let i = 0; i < ids.length; i++) {
+						const user = this.get(ids[i]);
+						if (user != null && user.isCached()) {
+							users.set(user.id, user as UserState & (UserStateAvailableFields | UserStateUnavailableFields));
+							ids.splice(i, 1);
+							i--;
+						}
+					}
+				}
+
 				const result = await Module.authorization.request(Helix.GetUsers.axiosRequest, {id: ids});
 				if (!result.ok)
 					return Module.fatalWithDisabling(`Module was disabled`, {error: `Getting users information failed`, args: {ids, ...result}});
-				return this.setFromGetUsersRequest(result.data);
+				this.setFromGetUsersRequest(result.data, users);
 			}
-			return new Map();
+			return users;
 		}
 	}
 
@@ -90,18 +107,18 @@ export class UserStateManager/*<_ChannelState extends ChannelState = ChannelStat
 
 				if (state.available !== true) {
 					state.available = true;
-					Module.emit("usersAvailable", [state]);
+					Module.emit("usersAvailable", [state as UserState & UserStateAvailableFields]);
 				}
 			}
 			else {
 				if (state.available !== false) {
 					state.available = false;
-					Module.emit("usersUnavailable", [state]);
+					Module.emit("usersUnavailable", [state as UserState & UserStateUnavailableFields]);
 				}
 			}
 
 			if (Object.keys(previousValues).length > 0)
-				Module.emit("usersUpdate", [[state, previousValues]]);
+				Module.emit("usersUpdate", [[state as UserState & UserStateAvailableFields, previousValues]]);
 		}
 		else {
 			if (entry != null) {
@@ -119,23 +136,23 @@ export class UserStateManager/*<_ChannelState extends ChannelState = ChannelStat
 
 				if (state.available !== true) {
 					state.available = true;
-					Module.emit("usersAvailable", [state as UserStateCached]);
+					Module.emit("usersAvailable", [state as UserState & UserStateAvailableFields]);
 				}
 			}
 			else {
 				if (state.available !== false) {
 					state.available = false;
-					Module.emit("usersUnavailable", [state]);
+					Module.emit("usersUnavailable", [state as UserState & UserStateUnavailableFields]);
 				}
 			}
 		}
 		return state;
 	}
-	setFromGetUsersRequest(entries: Helix.GetUsers.User[]) {
-		const users: Map<string, UserState> = new Map();
-		const usersAvailable: UserStateCached[] = [];
-		const usersUnavailable: UserState[] = [];
-		const usersUpdate: [UserStateCached, UserStatePreviousValues][] = [];
+	setFromGetUsersRequest(entries: Helix.GetUsers.User[], users?: Map<string, UserState & (UserStateAvailableFields | UserStateUnavailableFields)>) {
+		users ??= new Map();
+		const usersAvailable: (UserState & UserStateAvailableFields)[] = [];
+		const usersUnavailable: (UserState & UserStateUnavailableFields)[] = [];
+		const usersUpdate: [(UserState & UserStateAvailableFields), UserStatePreviousValues][] = [];
 		for (const entry of entries) {
 			const state = this.getOrCreate(entry.id);
 			if (state.isCached()) {
@@ -180,18 +197,18 @@ export class UserStateManager/*<_ChannelState extends ChannelState = ChannelStat
 
 					if (state.available !== true) {
 						state.available = true;
-						Module.emit("usersAvailable", [state]);
+						Module.emit("usersAvailable", [state as UserState & UserStateAvailableFields]);
 					}
 				}
 				else {
 					if (state.available !== false) {
 						state.available = false;
-						Module.emit("usersUnavailable", [state]);
+						Module.emit("usersUnavailable", [state as UserState & UserStateUnavailableFields]);
 					}
 				}
 
 				if (Object.keys(previousValues).length > 0)
-					Module.emit("usersUpdate", [[state, previousValues]]);
+					Module.emit("usersUpdate", [[state as UserState & UserStateAvailableFields, previousValues]]);
 			}
 			else {
 				if (entry != null) {
@@ -209,13 +226,13 @@ export class UserStateManager/*<_ChannelState extends ChannelState = ChannelStat
 
 					if (state.available !== true) {
 						state.available = true;
-						Module.emit("usersAvailable", [state as UserStateCached]);
+						Module.emit("usersAvailable", [state as UserState & UserStateAvailableFields]);
 					}
 				}
 				else {
 					if (state.available !== false) {
 						state.available = false;
-						Module.emit("usersUnavailable", [state]);
+						Module.emit("usersUnavailable", [state as UserState & UserStateUnavailableFields]);
 					}
 				}
 			}
@@ -232,7 +249,7 @@ export class UserStateManager/*<_ChannelState extends ChannelState = ChannelStat
 }
 
 /** key is user id */
-class UsersSearchResults extends Map<string, UsersSearchResult> {
+export class UsersSearchResults extends Map<string, UsersSearchResult> {
 	add(...data: Helix.SearchChannels.Channel[]) {
 		for (const entry of data)
 			this.set(entry.id, new UsersSearchResult(entry));
@@ -247,7 +264,7 @@ class UsersSearchResults extends Map<string, UsersSearchResult> {
 	}
 }
 
-class UsersSearchResult {
+export class UsersSearchResult {
 	/** A Boolean value that determines whether the broadcaster is streaming live. Is **true** if the broadcaster is streaming live; otherwise, **false**. */
 	live: boolean;
 	/** An ID that uniquely identifies the channel (this is the broadcaster’s ID). */

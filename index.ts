@@ -3,8 +3,8 @@ import WebSocket from "./websocket.js";
 import { AuthorizationState } from "./states/authorization.js";
 import { StreamStateManager, type StreamStatePreviousValues } from "./managers/stream.js";
 import { UserStateManager, type UserStatePreviousValues } from "./managers/user.js";
-import type { UserState, UserStateCached } from "./states/user.js";
-import type { StreamState, StreamStateCached } from "./states/stream.js";
+import type { UserState,  UserStateAvailableFields, UserStateUnavailableFields } from "./states/user.js";
+import type { StreamState, StreamStateLiveFields, StreamStateOfflineFields } from "./states/stream.js";
 import TerminalCommandInit from "./terminal-commands/init.js";
 
 import * as Twitch from "twitch.ts";
@@ -16,12 +16,12 @@ export interface ModuleEvents {
 	beforeFirstTokenValidation: (twitch: Module) => void;
 	afterFirstTokenValidation: (twitch: Module) => void;
 	disabled: () => void;
-	usersAvailable: (users: UserStateCached[]) => void;
-	usersUnavailable: (user: UserState[]) => void;
-	usersUpdate: (users: [UserStateCached, UserStatePreviousValues][]) => void;
-	streamsLive: (streams: StreamStateCached[]) => void;
-	streamsOffline: (streams: StreamState[]) => void;
-	streamsUpdate: (streams: [StreamStateCached, StreamStatePreviousValues][]) => void;
+	usersAvailable: (users: (UserState & UserStateAvailableFields)[]) => void;
+	usersUnavailable: (user: (UserState & UserStateUnavailableFields)[]) => void;
+	usersUpdate: (users: [(UserState & UserStateAvailableFields), UserStatePreviousValues][]) => void;
+	streamsLive: (streams: (StreamState & StreamStateLiveFields)[]) => void;
+	streamsOffline: (streams: (StreamState & StreamStateOfflineFields)[]) => void;
+	streamsUpdate: (streams: [StreamState & StreamStateLiveFields, StreamStatePreviousValues][]) => void;
 }
 
 export class Module extends EventEmitter implements Core.IModule {

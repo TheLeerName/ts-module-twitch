@@ -48,13 +48,19 @@ export class UserState {
 		this.id = id;
 	}
 
-	isCached(): this is UserStateCached {
+	isCached(): this is this & UserStateCachedFields {
 		return !this.partial;
+	}
+	isAvailable(): this is this & UserStateAvailableFields {
+		return !this.partial && this.available;
+	}
+	isUnavailable(): this is this & UserStateUnavailableFields {
+		return !this.available;
 	}
 
 	async fetch() {
 		await this.manager.fetch(this.id);
-		return this;
+		return this as this & (UserStateAvailableFields | UserStateUnavailableFields);
 	}
 
 	setFromGetUsersRequestData(entry?: Helix.GetUsers.User) {
@@ -63,10 +69,18 @@ export class UserState {
 	}
 }
 
-export interface UserStateCached {
+export interface UserStateCachedFields {
 	partial: false;
 	login: string;
 	name: string;
 	profileImage: string;
 	createdAt: string;
+}
+
+export interface UserStateAvailableFields extends UserStateCachedFields {
+	available: true;
+}
+
+export interface UserStateUnavailableFields {
+	available: false;
 }
