@@ -76,12 +76,6 @@ export class Module extends EventEmitter implements Core.IModule {
 		this.emit("beforeFirstTokenValidation", this);
 		await this.authorization.validate();
 		this.emit("afterFirstTokenValidation", this);
-
-		/*const result = await this.users.search({query: "bratishkinoff", first: 5});
-		await this.streams.fetch(result.map(u => u.id));
-		for (const user of result) {
-			console.log(`  ${JSON.stringify({...user, ...user.stream})}`);
-		}*/
 	}
 
 	isDisabled() {
