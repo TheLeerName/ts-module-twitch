@@ -1,86 +1,221 @@
-import Module from "./index.js";
+import Module, { UserState, type UserStateUnavailableFields } from "./index.js";
 import TerminalCommandInit from "./terminal-commands/init.js";
 
+import { createHash, getHashes } from "crypto";
 import * as Twitch from "twitch.ts";
 
-export type RequestBody = Twitch.EventSub.RequestBody & { transport: Twitch.EventSub.TransportWebSocket; };
-
 export default class WebSocket extends Twitch.EventSub.WebSocket {
-	readonly subscriptions: [string, Twitch.EventSub.RequestBody][] = [];
-	total_cost = 0;
+	readonly subscriptions: Subscriptions = new Subscriptions();
 
 	constructor(protocols?: string | string[] | undefined, options?: Twitch.EventSub.WebSocketOptions | undefined) {
 		options ??= {};
 		options.dont_open_on_start = true;
 		super(protocols, options);
 
-		this.on("session_welcome", async(message, isReconnectedByTwitch) => {
-			if (!isReconnectedByTwitch) {
-				for (const entry of this.subscriptions) {
-					const result = await Module.authorization.request(Twitch.Helix.CreateEventSubSubscription.axiosRequest, {data: entry[1]});
-					if (!result.ok)
-						return Module.fatalWithDisabling(`Subscribing to event ${entry[1].type} failed`, {args: {condition: entry[1].condition}});
-
-					this.total_cost = result.total_cost;
-					entry[0] = result.data[0].id;
-				}
-			}
-		});
-		this.on("revocation", message => {
-			if (message.payload.subscription.status === "authorization_revoked") {
-				Module.authorization.refresh_token = "";
-				Module.fatalWithDisablingSync(`Owner of access token has revoked the authorization, reauthorize app with "node index.js ${TerminalCommandInit.name}"`);
-			}
-			else if (message.payload.subscription.status === "user_removed") {
-				const user_ids: string[] = [];
-				for (const [n, v] of Object.entries(message.payload.subscription.condition)) {
-					if (n === "broadcaster_user_id" || n === "moderator_user_id" || n === "user_id")
-						user_ids.push(v);
-				}
-				Module.users.fetch(user_ids).then(users => {
-					// TODO: check if one of fields of condition must be equals to user_id of token, if yes do fatalWithDisablingSync with it
-					Module.log.warn("The user in the condition object is no longer a Twitch user", {args: {...message.payload.subscription}});
-					this.open();
-				});
-				this.close();
-			}
-			else if (message.payload.subscription.status === "version_removed")
-				Module.fatalWithDisablingSync(`${message.payload.subscription.type} with version ${message.payload.subscription.version} is no longer supported`);
-		});
+		this.on("session_welcome", (message, isReconnectedByTwitch) => this.onSessionWelcome(message, isReconnectedByTwitch));
+		this.on("revocation", message => this.onRevocation(message));
 	}
 
-	makeEvent<Condition extends {} = {}>(event: (condition: Condition, transport: Twitch.EventSub.Transport) => Twitch.EventSub.RequestBody, condition: Condition) {
-		return event(condition, {method: "websocket", session_id: this.session.id}) as RequestBody;
+	makeSubscription<RequestBody extends Twitch.EventSub.RequestBody>(event: (condition: RequestBody["condition"], transport: RequestBody["transport"]) => RequestBody, condition: RequestBody["condition"]) {
+		return this.subscriptions.getOrCreate<RequestBody>(event, condition);
 	}
+	async subscribe<RequestBody extends Twitch.EventSub.RequestBody>(sub: Subscription<RequestBody>, force?: boolean) {
+		if (!(force || sub.isEnabled())) return sub;
+		await this.openAndWaitForSessionWelcome();
 
-	async subscribeToEvent(data: RequestBody) {
-		if (!this.opened) {
-			this.open();
-			await new Promise<void>(resolve => this.once("session_welcome", message => resolve()));
+		const result = await Module.authorization.request(Twitch.Helix.CreateEventSubSubscription.axiosRequest, {data: sub.toJSON(this.session.id)});
+		if (!result.ok)
+			return Module.fatalWithDisabling(`Subscribing to event ${sub.type} failed`, {args: {condition: sub.condition}});
+
+		return sub.departialize(result.data[0]);
+	}
+	async unsubscribe<RequestBody extends Twitch.EventSub.RequestBody>(sub: Subscription<RequestBody>) {
+		if (!sub.isEnabled())
+			return false;
+
+		const result = await Module.authorization.request(Twitch.Helix.DeleteEventSubSubscription.axiosRequest, {id: sub.id});
+		if (!result.ok) {
+			if (result.status === 404)
+				return false;
+			else
+				return Module.fatalWithDisabling(`Unsubscribing from event ${sub.type} failed`, {args: {condition: sub.condition}});
 		}
 
-		data.transport.session_id = this.session.id;
-		const result = await Module.authorization.request(Twitch.Helix.CreateEventSubSubscription.axiosRequest, {data});
-		if (!result.ok)
-			return Module.fatalWithDisabling(`Subscribing to event ${data.type} failed`, {args: {condition: data.condition}});
+		sub.partialize();
+		this.close();
+		return true;
+	}
+	/** @param force If `false`, subscribes only to not subscribed events yet, otherwise resubscribes to all events */
+	async subscribeAll(ids?: string[], force?: boolean) {
+		for (const id of ids ?? this.subscriptions.keys()) {
+			const sub = this.subscriptions.get(id);
+			if (sub == null) continue;
+			await this.subscribe(sub, force);
+		}
+	}
+	async unsubscribeAll(ids?: string[]) {
+		for (const id of ids ?? this.subscriptions.keys()) {
+			const sub = this.subscriptions.get(id);
+			if (sub == null) continue;
+			await this.unsubscribe(sub);
+		}
+	}
 
-		this.total_cost = result.total_cost;
+	/** @returns Was opened? */
+	async openAndWaitForSessionWelcome() {
+		if (this.opened) return false;
+
 		this.open();
-		return this.subscriptions.push([result.data[0].id, data]) - 1;
+		await new Promise<void>(resolve => this.once("session_welcome", message => resolve()));
+		return true;
+	}
+	/**
+	 * @param force If `false`, this will close a connection only if subscriptions are empty
+	 * @returns Was closed?
+	 */
+	override close(force?: boolean) {
+		if (this.opened && force || Array.from(this.subscriptions.values()).filter(s => s.isEnabled()).length < 1) {
+			super.close();
+			return true;
+		}
+		return false;
 	}
 
-	async unsubscribeFromEvent(index: number): Promise<Twitch.Response<{}, Twitch.ResponseBodyError>> {
-		if (this.subscriptions[index] == null)
-			return {ok: false, status: 404, message: "not found", headers: {}};
-		const [id, data] = this.subscriptions[index];
-
-		const result = await Module.authorization.request(Twitch.Helix.DeleteEventSubSubscription.axiosRequest, {id});
-		if (!result.ok)
-			return Module.fatalWithDisabling(`Unsubscribing from event ${data.type} failed`, {args: {condition: data.condition}});
-
-		this.subscriptions.splice(index, 1);
-		if (this.subscriptions.length < 1 && this.opened)
-			this.close();
-		return result;
+	protected async onSessionWelcome(message: Twitch.EventSub.MessageWelcome, isReconnectedByTwitch: boolean) {
+		if (!isReconnectedByTwitch) await this.subscribeAll(undefined, true);
 	}
+	protected onRevocation(message: Twitch.EventSub.MessageRevocation) {
+		if (message.payload.subscription.status === "authorization_revoked") {
+			Module.authorization.refresh_token = "";
+			Module.fatalWithDisabling(`Owner of access token has revoked the authorization, reauthorize app with "node index.js ${TerminalCommandInit.name}"`);
+		}
+		else if (message.payload.subscription.status === "user_removed") {
+			this.onRevocationUserRemoved(message);
+		}
+		else if (message.payload.subscription.status === "version_removed")
+			Module.fatalWithDisabling(`${message.payload.subscription.type} with version ${message.payload.subscription.version} is no longer supported`);
+	}
+	protected onRevocationUserRemoved(message: Twitch.EventSub.MessageRevocation) {
+		const user_ids: string[] = [];
+		for (const [n, v] of Object.entries(message.payload.subscription.condition)) {
+			if (n === "broadcaster_user_id" || n === "moderator_user_id" || n === "user_id")
+				user_ids.push(v);
+		}
+		if (user_ids.length > 0) {
+			Module.log.warn("The user in the condition object is no longer a Twitch user", {args: {...message.payload.subscription}});
+			const notAvailableUsers: (UserState & UserStateUnavailableFields)[] = [];
+			for (const id of user_ids) {
+				const user = Module.users.get(id);
+				if (user == null) continue;
+
+				if (user.available !== false) {
+					user.available = false;
+					notAvailableUsers.push(user as UserState & UserStateUnavailableFields);
+				}
+			}
+			if (notAvailableUsers.length > 0)
+				Module.emit("usersUnavailable", notAvailableUsers);
+		}
+
+		for (const [id, data] of this.subscriptions) {
+			if (data.type === message.payload.subscription.type && JSON.stringify(data.condition) === JSON.stringify(message.payload.subscription.condition)) {
+				this.subscriptions.delete(id);
+				this.close();
+				break;
+			}
+		}
+	}
+}
+
+export class Subscription<RequestBody extends Twitch.EventSub.RequestBody = Twitch.EventSub.RequestBody> {
+	/** The subscription's type. See [Subscription Types](https://dev.twitch.tv/docs/eventsub/eventsub-subscription-types#subscription-types). */
+	type: RequestBody["type"];
+	/** The version number that identifies this definition of the subscription's data. */
+	version: RequestBody["version"];
+	/** The subscription's parameter values. This is a JSON object whose contents are determined by the subscription type. */
+	condition: RequestBody["condition"];
+	partial = true;
+	/** An ID that identifies the subscription. */
+	id?: string;
+	/** **Integer**. The amount that the subscription counts against your limit. [Learn More](https://dev.twitch.tv/docs/eventsub/manage-subscriptions/#subscription-limits) */
+	cost?: number;
+	/** The date and time (in RFC3339 format) of when the subscription was created. */
+	createdAt?: string;
+	/** Whether notifications are batched. Included only if **true**, which is the case for {@link Main.EventSub.DropEntitlementGrant | drop.entitlement.grant} subscriptions. */
+	isBatchingEnabled?: true;
+
+	internalID: string;
+
+	isEnabled(): this is SubscriptionEnabled<RequestBody> {
+		return !this.partial;
+	}
+
+	departialize(entry: Twitch.Helix.GetEventSubSubscriptions.Subscription) {
+		this.partial = false;
+		this.id = entry.id;
+		this.cost = entry.cost;
+		this.createdAt = entry.created_at;
+		this.isBatchingEnabled = entry.is_batching_enabled;
+		return this as SubscriptionEnabled<RequestBody>;
+	}
+	partialize() {
+		this.partial = true;
+		return this as Subscription<RequestBody>;
+	}
+
+	toJSON(sessionID: string) {
+		return {
+			type: this.type,
+			version: this.version,
+			condition: this.condition,
+			transport: {method: "websocket", session_id: sessionID},
+		} as RequestBody;
+	}
+}
+
+export interface SubscriptionEnabled<RequestBody extends Twitch.EventSub.RequestBody = Twitch.EventSub.RequestBody> extends Subscription<RequestBody> {
+	id: string;
+	cost: number;
+	createdAt: string;
+}
+
+/**
+ * key is internal id
+ * 
+ * this is not id from twitch api, because with reopening websocket our subscriptions will have other ids
+ */
+export class Subscriptions extends Map<string, Subscription> {
+	getTotalCost() {
+		let totalCost = 0;
+		for (const sub of this.values()) if (sub.isEnabled()) totalCost += sub.cost;
+		return totalCost;
+	}
+
+	getOrCreate<RequestBody extends Twitch.EventSub.RequestBody>(event: (condition: RequestBody["condition"], transport: RequestBody["transport"]) => RequestBody, condition: RequestBody["condition"]) {
+		const data = event(condition, {} as Twitch.EventSub.Transport);
+		let sub = this.get(this.makeID(data.type, data.version, data.condition)) as Subscription<RequestBody> | undefined;
+		if (sub != null) return sub;
+
+		sub = new Subscription<RequestBody>();
+		sub.type = data.type;
+		sub.version = data.version;
+		sub.condition = data.condition;
+		sub.id = this.makeID(sub.type, sub.version, sub.condition);
+		return sub;
+	}
+
+	constructor() {
+		super();
+
+		const algorithm = "md5";
+		const supportedAlgorithms = getHashes();
+		if (supportedAlgorithms.includes(algorithm))
+			this.makeID = (type, version, condition) => createHash("md5").update(type).update(version).update(JSON.stringify(condition)).digest("hex");
+		else {
+			Module.log.warn(`Using fallback method to create event subscription internal ids`, {causedBy: `Cryptographic algorithm ${algorithm} is not supported on this device`, args: {supportedAlgorithms: supportedAlgorithms.join(", ")}});
+			this.makeID = (type, version, condition) => `${type}${version}${JSON.stringify(condition)}`;
+		}
+	}
+
+	makeID: (type: string, version: string, condition: object) => string;
 }

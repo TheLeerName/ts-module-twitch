@@ -188,10 +188,9 @@ export class Data extends Core.BaseData {
 
 export default new Module();
 
-//export * from "../twitch-notifications/managers/user.js";
 export * from "./managers/stream.js";
 export * from "./managers/user.js";
 export * from "./states/authorization.js";
 export * from "./states/stream.js";
 export * from "./states/user.js";
-//export * from "./states/channel.js";
+export * from "./websocket.js";
