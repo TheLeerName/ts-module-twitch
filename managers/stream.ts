@@ -29,7 +29,7 @@ export class StreamStateManager/*<_StreamState extends StreamState = StreamState
 				user_id: user_id, type: "live", first: 1,
 			});
 			if (!result.ok)
-				return Module.fatalWithDisabling(`Module was disabled`, {error: `Getting livestream information failed`, args: {user_id, ...result}});
+				return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting livestream information failed`, args: {user_id, ...result}});
 			return this.setFromGetStreamsRequestData(result.data[0]?.user_id ?? user_id, result.data[0]);
 		}
 		else {
@@ -51,7 +51,7 @@ export class StreamStateManager/*<_StreamState extends StreamState = StreamState
 					user_id: user_ids, type: "live", first: user_ids.length,
 				});
 				if (!result.ok)
-					return Module.fatalWithDisabling(`Module was disabled`, {error: `Getting livestreams information failed`, args: {user_ids, ...result}});
+					return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting livestreams information failed`, args: {user_ids, ...result}});
 				return this.setFromGetStreamsRequest(result.data, streams);
 			}
 			return streams;

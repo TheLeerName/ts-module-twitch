@@ -38,7 +38,7 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 			if (result.status === 404)
 				return false;
 			else
-				return Module.fatalWithDisabling(`Unsubscribing from event ${sub.type} failed`, {args: {condition: sub.condition}});
+				return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Unsubscribing from event ${sub.type} failed`, args: {condition: sub.condition, ...result}});
 		}
 
 		sub.partialize();
@@ -93,7 +93,7 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 			this.onRevocationUserRemoved(message);
 		}
 		else if (message.payload.subscription.status === "version_removed")
-			Module.fatalWithDisabling(`${message.payload.subscription.type} with version ${message.payload.subscription.version} is no longer supported`);
+			Module.fatalWithDisabling(`Event ${message.payload.subscription.type} with version ${message.payload.subscription.version} is no longer supported`);
 	}
 	protected onRevocationUserRemoved(message: Twitch.EventSub.MessageRevocation) {
 		const user_ids: string[] = [];

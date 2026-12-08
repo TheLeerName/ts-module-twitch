@@ -19,7 +19,7 @@ export class UserStateManager/*<_ChannelState extends ChannelState = ChannelStat
 	async search(options: Omit<Helix.SearchChannels.RequestQueryParameters, "after">) {
 		const result = await Module.authorization.request(Helix.SearchChannels.axiosRequest, options);
 		if (!result.ok)
-			return Module.fatalWithDisabling(`Searching channels (query: ${options.query}) information failed`, {args: result});
+			return Module.fatalWithDisabling("Module was disabled", {causedBy: `Searching channels (query: ${options.query}) information failed`, args: result});
 
 		return (options.first != null && options.first > 2) ? new UsersSearchResults().add(...result.data) : new UsersSearchResult(result.data[0]);
 	}
@@ -36,7 +36,7 @@ export class UserStateManager/*<_ChannelState extends ChannelState = ChannelStat
 
 			const result = await Module.authorization.request(Helix.GetUsers.axiosRequest, {id});
 			if (!result.ok)
-				return Module.fatalWithDisabling(`Module was disabled`, {error: `Getting user information failed`, args: {id, ...result}});
+				return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting user information failed`, args: {id, ...result}});
 			return this.setFromGetUsersRequestData(result.data[0]?.id ?? id, result.data[0]);
 		}
 		else {
@@ -56,7 +56,7 @@ export class UserStateManager/*<_ChannelState extends ChannelState = ChannelStat
 
 				const result = await Module.authorization.request(Helix.GetUsers.axiosRequest, {id: ids});
 				if (!result.ok)
-					return Module.fatalWithDisabling(`Module was disabled`, {error: `Getting users information failed`, args: {ids, ...result}});
+					return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting users information failed`, args: {ids, ...result}});
 				this.setFromGetUsersRequest(result.data, users);
 			}
 			return users;

@@ -19,7 +19,7 @@ export class AuthorizationState {
 	/** Will be not empty after validating */
 	login = "";
 
-	async refresh() {
+	async refresh(): Promise<void> {
 		const result = await Twitch.OAuth2.RefreshUserAccessToken.axiosRequest({
 			client_id: this.client_id,
 			client_secret: this.client_secret,
@@ -27,8 +27,7 @@ export class AuthorizationState {
 		});
 		if (!result.ok) {
 			this.refresh_token = "";
-			Module.fatalWithDisabling(`Refreshing token was failed`, {error: `${result.status}: ${result.message}`})
-			return;
+			return Module.fatalWithDisabling(`Module was disabled`, {causedBy: "Refreshing token failed", ...result});
 		}
 
 		this.token = result.access_token;
@@ -36,7 +35,7 @@ export class AuthorizationState {
 		await Module.data.save(true);
 	}
 
-	async validate() {
+	async validate(): Promise<void> {
 		const result = await Twitch.OAuth2.ValidateAccessToken.axiosRequest({
 			token: this.token,
 		});
@@ -48,11 +47,11 @@ export class AuthorizationState {
 		}
 		if (result.user_id == null || result.login == null) {
 			this.refresh_token = "";
-			return Module.fatalWithDisabling(`Validating token was failed`, {error: `Gotten token is not user access token`});
+			return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Gotten token from validating is not user access token`});
 		}
 		if ((result.scopes ?? []).sort().join("") !== Module.scopes.sort().join("")) {
 			this.refresh_token = "";
-			return Module.fatalWithDisabling(`Validating token was failed`, {error: `Gotten token has incorrect scopes`});
+			return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Gotten token from validating has incorrect scopes`});
 		}
 
 		this.user_id = result.user_id;

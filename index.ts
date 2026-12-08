@@ -84,15 +84,7 @@ export class Module extends EventEmitter implements Core.IModule {
 
 	async fatalWithDisabling(msg: any, options?: Parameters<typeof this.log.fatal>[1]): Promise<never> {
 		this.data.disabled = true;
-		await this.data.save(true);
-		this.log.fatal(msg, options);
-		return undefined as never;
-	}
-
-	fatalWithDisablingSync(msg: any, options?: Parameters<typeof this.log.fatal>[1]): never {
-		this.data.disabled = true;
-		this.data.save(true).then(() => this.log.fatal(msg, options));
-		return undefined as never;
+		return this.log.fatal(msg, options);
 	}
 
 	translateToRU_gameName(gameName: string): string {
@@ -170,11 +162,11 @@ export class Data extends Core.BaseData {
 
 	async checkRequiredFields() {
 		if (this.module.authorization.refresh_token.length < 1)
-			return this.module.fatalWithDisabling(`Saved data is malformed, please initialize module with "node index.js ${TerminalCommandInit.name}"`, {error: `authorization.refresh is expected as non-empty string`});
+			return this.module.fatalWithDisabling(`Saved data is malformed, please initialize module with "node index.js ${TerminalCommandInit.name}"`, {causedBy: `authorization.refresh is expected as non-empty string`});
 		if (this.module.authorization.client_id.length < 1)
-			return this.module.fatalWithDisabling(`Saved data is malformed, please initialize module with "node index.js ${TerminalCommandInit.name}"`, {error: `authorization.id is expected as non-empty string`});
+			return this.module.fatalWithDisabling(`Saved data is malformed, please initialize module with "node index.js ${TerminalCommandInit.name}"`, {causedBy: `authorization.id is expected as non-empty string`});
 		if (this.module.authorization.client_secret.length < 1)
-			return this.module.fatalWithDisabling(`Saved data is malformed, please initialize module with "node index.js ${TerminalCommandInit.name}"`, {error: `authorization.secret is expected as non-empty string`});
+			return this.module.fatalWithDisabling(`Saved data is malformed, please initialize module with "node index.js ${TerminalCommandInit.name}"`, {causedBy: `authorization.secret is expected as non-empty string`});
 	}
 }
 
