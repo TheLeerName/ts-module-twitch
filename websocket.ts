@@ -20,7 +20,7 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 		return this.subscriptions.getOrCreate<RequestBody>(event, condition);
 	}
 	async subscribe<RequestBody extends Twitch.EventSub.RequestBody>(sub: Subscription<RequestBody>, force?: boolean) {
-		if (!(force || sub.isEnabled())) return sub;
+		if (!(force || !sub.isEnabled())) return sub;
 		await this.openAndWaitForSessionWelcome();
 
 		const result = await Module.authorization.request(Twitch.Helix.CreateEventSubSubscription.axiosRequest, {data: sub.toJSON(this.session.id)});
