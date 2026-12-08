@@ -29,18 +29,18 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 				const match = result.message.match(/subscription already exists;.+id=([\w-]+)/);
 				const existingID = match?.[1];
 				if (existingID == null)
-					return Module.log.fatal(`Subscribing to event ${sub.type} failed`, {causedBy: `Getting id from message returned ${existingID}`, args: {condition: sub.condition, ...result}});
+					return Module.fatalWithDisabling(`Subscribing to event ${sub.type} failed`, {causedBy: `Getting id from message returned ${existingID}`, args: {condition: sub.condition, ...result}});
 
 				const resultDelete = await Module.authorization.request(Twitch.Helix.DeleteEventSubSubscription.axiosRequest, {id: existingID});
 				if (!resultDelete.ok)
-					return Module.log.fatal(`Subscribing to event ${sub.type} failed`, {causedBy: `Deleting previous subscription failed`, args: {condition: sub.condition, existingID,
+					return Module.fatalWithDisabling(`Subscribing to event ${sub.type} failed`, {causedBy: `Deleting previous subscription failed`, args: {condition: sub.condition, existingID,
 						...Object.fromEntries(Object.entries(result).map(([k, v]) => [`${k} (from POST)`, v])),
 						...Object.fromEntries(Object.entries(resultDelete).map(([k, v]) => [`${k} (from DELETE)`, v])),
 					}});
 				Module.log.verbose(`Unsubscribed from previous existent event ${sub.type}`, {args: {condition: sub.condition, existingID}});
 				return this.subscribe(sub, force);
 			}
-			return Module.log.fatal(`Subscribing to event ${sub.type} failed`, {args: {condition: sub.condition, ...result}});
+			return Module.fatalWithDisabling(`Subscribing to event ${sub.type} failed`, {args: {condition: sub.condition, ...result}});
 		}
 
 		return sub.departialize(result.data[0]);
