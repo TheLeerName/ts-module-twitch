@@ -200,7 +200,8 @@ export class Subscriptions extends Map<string, Subscription> {
 		sub.type = data.type;
 		sub.version = data.version;
 		sub.condition = data.condition;
-		sub.id = this.makeID(sub.type, sub.version, sub.condition);
+		sub.internalID = this.makeID(sub.type, sub.version, sub.condition);
+		this.set(sub.internalID, sub);
 		return sub;
 	}
 
