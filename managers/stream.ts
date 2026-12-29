@@ -1,242 +1,163 @@
-import Module from "../index.js";
-import { StreamState, type StreamStateLiveFields, type StreamStateOfflineFields } from "../states/stream.js";
-import { Helix } from "twitch.ts";
-
-export type StreamStatePreviousValues = Pick<StreamState, "live" | "gameID" | "gameName" | "title" | "tags" | "viewerCount" | "language" | "thumbnailURL">;
+import Module, {
+	type ModuleEvents,
+	Stream,
+	type StreamLive,
+	type StreamOffline,
+	type StreamPreviousValues,
+} from "../index.js";
+import type { Helix } from "twitch.ts";
 
 /** key is user id */
-export class StreamStateManager/*<_StreamState extends StreamState = StreamState>*/ extends Map<string, /*_*/StreamState> {
+export class StreamManager extends Map<string, Stream> {
 	getOrCreate(user_id: string) {
-		let state = this.get(user_id);
-		if (state != null) return state;
+		let stream = this.get(user_id);
+		if (stream != null) return stream;
 
-		state = new StreamState(user_id)/* as _StreamState*/;
-		this.set(user_id, state);
-		return state;
+		stream = new Stream(user_id);
+		this.set(user_id, stream);
+		return stream;
 	}
 
-	async fetch(user_ids: string[], force?: boolean): Promise<Map<string, StreamState & (StreamStateLiveFields | StreamStateOfflineFields)>>;
-	async fetch(user_id: string, force?: boolean): Promise<StreamState & (StreamStateLiveFields | StreamStateOfflineFields)>;
-	async fetch(user_id_or_ids: string | string[], force?: boolean) {
-		if (typeof user_id_or_ids === "string") {
-			const user_id = user_id_or_ids;
-			if (!force) {
-				const state = this.get(user_id);
-				if (state != null && state.isCached()) return state;
+	async fetch(options: StreamsFetchOptions & { userID: string; returnEvents: true }): Promise<[Stream, StreamEventsParameters]>;
+	async fetch(options: StreamsFetchOptions & { userID: string; returnEvents: undefined; }): Promise<Stream>;
+	async fetch(options: StreamsFetchOptions & { returnEvents: true }): Promise<[Map<string, Stream>, StreamEventsParameters]>;
+	async fetch(options: StreamsFetchOptions & { returnEvents: undefined }): Promise<Map<string, Stream>>;
+	async fetch(options: StreamsFetchOptions & { userID: string }): Promise<Stream>;
+	async fetch(options: StreamsFetchOptions): Promise<Map<string, Stream>>;
+	async fetch(options?: undefined): Promise<Map<string, Stream>>;
+	async fetch(options?: StreamsFetchOptions) {
+		if (typeof options?.userID === "string") {
+			if (!options.force) {
+				const stream = this.get(options.userID);
+				if (stream?.isCached()) return options.returnEvents ? [stream, {vodsAvailable: [], vodsUpdate: [], vodsUnavailable: []}] : stream;
 			}
 
-			const result = await Module.authorization.request(Helix.GetStreams.axiosRequest, {
-				user_id: user_id, type: "live", first: 1,
-			});
+			const result = await Module.authorization.getStreams({user_id: options.userID, type: "live", first: 1});
 			if (!result.ok)
-				return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting livestream information failed`, args: {user_id, ...result}});
-			return this.setFromGetStreamsRequestData(result.data[0]?.user_id ?? user_id, result.data[0]);
+				return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting livestream information failed`, args: {userID: options.userID, ...result}});
+			return this.setFromGetStreamsRequestData(result.data[0]?.user_id ?? options.userID, result.data[0], options.returnEvents as any) as Stream | [Stream, StreamEventsParameters];
 		}
 		else {
-			const user_ids = user_id_or_ids;
-			const streams = new Map<string, StreamState & (StreamStateLiveFields | StreamStateOfflineFields)>();
-			if (user_ids.length > 0) {
-				if (!force) {
-					for (let i = 0; i < user_ids.length; i++) {
-						const stream = this.get(user_ids[i]);
-						if (stream != null && stream.isCached()) {
-							streams.set(stream.userID, stream as StreamState & (StreamStateLiveFields | StreamStateOfflineFields));
-							user_ids.splice(i, 1);
-							i--;
-						}
+			const userIDs = options?.userID ?? Array.from(this.keys());
+			const streams = new Map<string, Stream>();
+			if (userIDs.length < 1) return options?.returnEvents ? [streams, {vodsAvailable: [], vodsUpdate: [], vodsUnavailable: []}] : streams;
+
+			if (!options?.force) {
+				for (let i = 0; i < userIDs.length; i++) {
+					const stream = this.get(userIDs[i]);
+					if (stream?.isCached()) {
+						streams.set(stream.userID, stream);
+						userIDs.splice(i, 1);
+						i--;
 					}
 				}
-
-				const result = await Module.authorization.request(Helix.GetStreams.axiosRequest, {
-					user_id: user_ids, type: "live", first: user_ids.length,
-				});
-				if (!result.ok)
-					return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting livestreams information failed`, args: {user_ids, ...result}});
-				return this.setFromGetStreamsRequest(result.data, streams);
 			}
-			return streams;
+
+			if (userIDs.length > 0) {
+				const result = await Module.authorization.getStreams({user_id: userIDs, type: "live", first: userIDs.length});
+				if (!result.ok)
+					return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting livestreams information failed`, args: {userIDs, ...result}});
+				return this.setFromGetStreamsRequest(streams, result.data, options?.returnEvents as any) as Map<string, Stream> | [Map<string, Stream>, StreamEventsParameters];
+			}
+			return options?.returnEvents ? [streams, {vodsAvailable: [], vodsUpdate: [], vodsUnavailable: []}] : streams;
 		}
 	}
 
-	setFromGetStreamsRequestData(user_id: string, entry: Helix.GetStreams.Stream | undefined) {
-		const state = this.getOrCreate(user_id);
-		if (state.isCached()) {
-			const previousValues: StreamStatePreviousValues = {};
-
+	setFromGetStreamsRequestData(user_id: string, entry: Helix.GetStreams.Stream | undefined, returnEvents: true): [Stream, StreamEventsParameters];
+	setFromGetStreamsRequestData(user_id: string, entry: Helix.GetStreams.Stream | undefined, returnEvents: undefined): Stream;
+	setFromGetStreamsRequestData(user_id: string, entry: Helix.GetStreams.Stream | undefined): Stream;
+	setFromGetStreamsRequestData(user_id: string, entry: Helix.GetStreams.Stream | undefined, returnEvents?: true) {
+		const streamsLive: ModuleEvents["streamsLive"][0][0][] = [];
+		const streamsUpdate: ModuleEvents["streamsUpdate"][0][0][] = [];
+		const streamsOffline: ModuleEvents["streamsOffline"][0][0][] = [];
+		const stream = this.getOrCreate(user_id);
+		if (stream.isCached()) {
 			if (entry != null) {
-				state.partial = false;
-				state.id = entry.id;
+				let emitted = false;
+				const previousValues: StreamPreviousValues = {};
+
+				stream.partial = false;
+				stream.id = entry.id;
 				//this.userLogin = entry.user_login;
 				//this.userName = entry.user_name;
 				const newGameID = entry.game_id.length > 0 ? entry.game_id : undefined;
-				if (state.gameID !== newGameID) {
-					previousValues["gameID"] = state.gameID;
-					state.gameID = newGameID;
+				if (stream.gameID !== newGameID) {
+					previousValues["gameID"] = stream.gameID;
+					stream.gameID = newGameID;
 				}
 				const newGameName = entry.game_name.length > 0 ? entry.game_name : undefined;
-				if (state.gameName !== newGameName) {
-					previousValues["gameName"] = state.gameName;
-					state.gameName = newGameName;
+				if (stream.gameName !== newGameName) {
+					previousValues["gameName"] = stream.gameName;
+					stream.gameName = newGameName;
 				}
 				const newTitle = entry.title.length > 0 ? entry.title : undefined;
-				if (state.title !== newTitle) {
-					previousValues["title"] = state.title;
-					state.title = newTitle;
+				if (stream.title !== newTitle) {
+					previousValues["title"] = stream.title;
+					stream.title = newTitle;
 				}
-				if (state.tags.sort().join("") !== entry.tags.sort().join("")) {
-					previousValues["tags"] = state.tags;
-					state.tags = entry.tags;
+				if (stream.tags.sort().join("") !== entry.tags.sort().join("")) {
+					previousValues["tags"] = stream.tags;
+					stream.tags = entry.tags;
 				}
-				if (state.viewerCount !== entry.viewer_count) {
-					previousValues["viewerCount"] = state.viewerCount;
-					state.viewerCount = entry.viewer_count;
+				if (stream.viewerCount !== entry.viewer_count) {
+					previousValues["viewerCount"] = stream.viewerCount;
+					stream.viewerCount = entry.viewer_count;
 				}
-				state.startedAt = entry.started_at;
-				if (state.language !== entry.language) {
-					previousValues["language"] = state.language;
-					state.language = entry.language;
+				stream.startedAt = entry.started_at;
+				if (stream.language !== entry.language) {
+					previousValues["language"] = stream.language;
+					stream.language = entry.language;
 				}
-				if (state.thumbnailURL !== entry.thumbnail_url) {
-					previousValues["thumbnailURL"] = state.thumbnailURL;
-					state.thumbnailURL = entry.thumbnail_url;
+				if (stream.thumbnailURL !== entry.thumbnail_url) {
+					previousValues["thumbnailURL"] = stream.thumbnailURL;
+					stream.thumbnailURL = entry.thumbnail_url;
 				}
 
-				if (state.live === false) {
-					state.live = true;
-					Module.emit("streamsLive", [state as StreamState & StreamStateLiveFields]);
+				if (stream.live === false) {
+					stream.live = true;
+					if (!emitted) {
+						streamsLive.push([stream as StreamLive, Object.keys(previousValues).length > 0 ? previousValues : undefined]);
+						emitted = true;
+					}
+				}
+
+				if (!emitted && Object.keys(previousValues).length > 0) {
+					streamsUpdate.push([stream as StreamLive, previousValues]);
+					emitted = true;
 				}
 			}
 			else {
-				if (state.live == true) {
-					state.live = false;
-					Module.emit("streamsOffline", [state as StreamState & StreamStateOfflineFields]);
+				if (stream.live == true) {
+					stream.live = false;
+					streamsOffline.push(stream as StreamOffline);
 				}
 			}
-
-			if (Object.keys(previousValues).length > 0)
-				Module.emit("streamsUpdate", [[state as StreamState & StreamStateLiveFields, previousValues]]);
 		}
 		else {
 			if (entry != null) {
-				state
-				state.partial = false;
-				state.id = entry.id;
+				stream.partial = false;
+				stream.id = entry.id;
 				//this.userLogin = entry.user_login;
 				//this.userName = entry.user_name;
-				state.gameID = entry.game_id.length > 0 ? entry.game_id : undefined;
-				state.gameName = entry.game_name.length > 0 ? entry.game_name : undefined;
-				state.title = entry.title.length > 0 ? entry.title : undefined;
-				state.tags = entry.tags;
-				state.viewerCount = entry.viewer_count;
-				state.startedAt = entry.started_at;
-				state.language = entry.language;
-				state.thumbnailURL = entry.thumbnail_url;
+				stream.gameID = entry.game_id.length > 0 ? entry.game_id : undefined;
+				stream.gameName = entry.game_name.length > 0 ? entry.game_name : undefined;
+				stream.title = entry.title.length > 0 ? entry.title : undefined;
+				stream.tags = entry.tags;
+				stream.viewerCount = entry.viewer_count;
+				stream.startedAt = entry.started_at;
+				stream.language = entry.language;
+				stream.thumbnailURL = entry.thumbnail_url;
 
-				if (state.live === false) {
-					state.live = true;
-					Module.emit("streamsLive", [state as StreamState & StreamStateLiveFields]);
+				if (stream.live === false) {
+					stream.live = true;
+					streamsLive.push([stream as StreamLive, undefined]);
 				}
 			}
 			else {
-				if (state.live === true) {
-					state.live = false;
-					Module.emit("streamsOffline", [state as StreamState & StreamStateOfflineFields]);
+				if (stream.live === true) {
+					stream.live = false;
+					streamsOffline.push(stream as StreamOffline);
 				}
-			}
-		}
-		return state;
-	}
-	setFromGetStreamsRequest(entries: Helix.GetStreams.Stream[], streams?: Map<string, StreamState & (StreamStateLiveFields | StreamStateOfflineFields)>) {
-		streams ??= new Map();
-		const streamsLive: (StreamState & StreamStateLiveFields)[] = [];
-		const streamsOffline: (StreamState & StreamStateOfflineFields)[] = [];
-		const streamsUpdate: [(StreamState & StreamStateLiveFields), StreamStatePreviousValues][] = [];
-		for (const entry of entries) {
-			const state = this.getOrCreate(entry.user_id);
-			if (state.isCached()) {
-				const previousValues: StreamStatePreviousValues = {};
-
-				if (entry != null) {
-					state.partial = false;
-					state.id = entry.id;
-					//this.userLogin = entry.user_login;
-					//this.userName = entry.user_name;
-					const newGameID = entry.game_id.length > 0 ? entry.game_id : undefined;
-					if (state.gameID !== newGameID) {
-						previousValues["gameID"] = state.gameID;
-						state.gameID = newGameID;
-					}
-					const newGameName = entry.game_name.length > 0 ? entry.game_name : undefined;
-					if (state.gameName !== newGameName) {
-						previousValues["gameName"] = state.gameName;
-						state.gameName = newGameName;
-					}
-					const newTitle = entry.title.length > 0 ? entry.title : undefined;
-					if (state.title !== newTitle) {
-						previousValues["title"] = state.title;
-						state.title = newTitle;
-					}
-					if (state.tags.sort().join("") !== entry.tags.sort().join("")) {
-						previousValues["tags"] = state.tags;
-						state.tags = entry.tags;
-					}
-					if (state.viewerCount !== entry.viewer_count) {
-						previousValues["viewerCount"] = state.viewerCount;
-						state.viewerCount = entry.viewer_count;
-					}
-					state.startedAt = entry.started_at;
-					if (state.language !== entry.language) {
-						previousValues["language"] = state.language;
-						state.language = entry.language;
-					}
-					if (state.thumbnailURL !== entry.thumbnail_url) {
-						previousValues["thumbnailURL"] = state.thumbnailURL;
-						state.thumbnailURL = entry.thumbnail_url;
-					}
-
-					if (state.live === false) {
-						state.live = true;
-						streamsLive.push(state as StreamState & StreamStateLiveFields);
-					}
-				}
-				else {
-					if (state.live == true) {
-						state.live = false;
-						streamsOffline.push(state as StreamState & StreamStateOfflineFields);
-					}
-				}
-
-				if (Object.keys(previousValues).length > 0)
-					streamsUpdate.push([state as StreamState & StreamStateLiveFields, previousValues]);
-				streams.set(state.userID, state as StreamState & (StreamStateLiveFields | StreamStateOfflineFields));
-			}
-			else {
-				if (entry != null) {
-					state.partial = false;
-					state.id = entry.id;
-					//this.userLogin = entry.user_login;
-					//this.userName = entry.user_name;
-					state.gameID = entry.game_id.length > 0 ? entry.game_id : undefined;
-					state.gameName = entry.game_name.length > 0 ? entry.game_name : undefined;
-					state.title = entry.title.length > 0 ? entry.title : undefined;
-					state.tags = entry.tags;
-					state.viewerCount = entry.viewer_count;
-					state.startedAt = entry.started_at;
-					state.language = entry.language;
-					state.thumbnailURL = entry.thumbnail_url;
-
-					if (state.live === false) {
-						state.live = true;
-						streamsLive.push(state as StreamState & StreamStateLiveFields);
-					}
-				}
-				else {
-					if (state.live === true) {
-						state.live = false;
-						streamsOffline.push(state as StreamState & StreamStateOfflineFields);
-					}
-				}
-				streams.set(state.userID, state as StreamState & (StreamStateLiveFields | StreamStateOfflineFields));
 			}
 		}
 
@@ -246,6 +167,127 @@ export class StreamStateManager/*<_StreamState extends StreamState = StreamState
 			Module.emit("streamsOffline", streamsOffline);
 		if (streamsUpdate.length > 0)
 			Module.emit("streamsUpdate", streamsUpdate);
-		return streams;
+		return returnEvents ? [stream, {streamsLive, streamsUpdate, streamsOffline}] : stream;
+	}
+
+	setFromGetStreamsRequest(streams: Map<string, Stream>, entries: Helix.GetStreams.Stream[], returnEvents: true): [Map<string, Stream>, StreamEventsParameters];
+	setFromGetStreamsRequest(streams: Map<string, Stream>, entries: Helix.GetStreams.Stream[], returnEvents?: undefined): Map<string, Stream>;
+	setFromGetStreamsRequest(streams: Map<string, Stream>, entries: Helix.GetStreams.Stream[], returnEvents?: true) {
+		const streamsLive: ModuleEvents["streamsLive"][0][0][] = [];
+		const streamsUpdate: ModuleEvents["streamsUpdate"][0][0][] = [];
+		const streamsOffline: ModuleEvents["streamsOffline"][0][0][] = [];
+		const mappedEntries = Object.fromEntries(entries.map(e => [e.id, e]));
+		for (const id of [...streams.keys(), ...Object.keys(mappedEntries)]) {
+			const stream = this.getOrCreate(id);
+			const entry: Helix.GetStreams.Stream | undefined = mappedEntries[id];
+			if (stream.isCached()) {
+				if (entry != null) {
+					let emitted = false;
+					const previousValues: StreamPreviousValues = {};
+
+					stream.partial = false;
+					stream.id = entry.id;
+					//this.userLogin = entry.user_login;
+					//this.userName = entry.user_name;
+					const newGameID = entry.game_id.length > 0 ? entry.game_id : undefined;
+					if (stream.gameID !== newGameID) {
+						previousValues["gameID"] = stream.gameID;
+						stream.gameID = newGameID;
+					}
+					const newGameName = entry.game_name.length > 0 ? entry.game_name : undefined;
+					if (stream.gameName !== newGameName) {
+						previousValues["gameName"] = stream.gameName;
+						stream.gameName = newGameName;
+					}
+					const newTitle = entry.title.length > 0 ? entry.title : undefined;
+					if (stream.title !== newTitle) {
+						previousValues["title"] = stream.title;
+						stream.title = newTitle;
+					}
+					if (stream.tags.sort().join("") !== entry.tags.sort().join("")) {
+						previousValues["tags"] = stream.tags;
+						stream.tags = entry.tags;
+					}
+					if (stream.viewerCount !== entry.viewer_count) {
+						previousValues["viewerCount"] = stream.viewerCount;
+						stream.viewerCount = entry.viewer_count;
+					}
+					stream.startedAt = entry.started_at;
+					if (stream.language !== entry.language) {
+						previousValues["language"] = stream.language;
+						stream.language = entry.language;
+					}
+					if (stream.thumbnailURL !== entry.thumbnail_url) {
+						previousValues["thumbnailURL"] = stream.thumbnailURL;
+						stream.thumbnailURL = entry.thumbnail_url;
+					}
+
+					if (stream.live === false) {
+						stream.live = true;
+						if (!emitted) {
+							streamsLive.push([stream as StreamLive, Object.keys(previousValues).length > 0 ? previousValues : undefined]);
+							emitted = true;
+						}
+					}
+
+					if (!emitted && Object.keys(previousValues).length > 0) {
+						streamsUpdate.push([stream as StreamLive, previousValues]);
+						emitted = true;
+					}
+				}
+				else {
+					if (stream.live == true) {
+						stream.live = false;
+						streamsOffline.push(stream as StreamOffline);
+					}
+				}
+			}
+			else {
+				if (entry != null) {
+					stream.partial = false;
+					stream.id = entry.id;
+					//this.userLogin = entry.user_login;
+					//this.userName = entry.user_name;
+					stream.gameID = entry.game_id.length > 0 ? entry.game_id : undefined;
+					stream.gameName = entry.game_name.length > 0 ? entry.game_name : undefined;
+					stream.title = entry.title.length > 0 ? entry.title : undefined;
+					stream.tags = entry.tags;
+					stream.viewerCount = entry.viewer_count;
+					stream.startedAt = entry.started_at;
+					stream.language = entry.language;
+					stream.thumbnailURL = entry.thumbnail_url;
+
+					if (stream.live === false) {
+						stream.live = true;
+						streamsLive.push([stream as StreamLive, undefined]);
+					}
+				}
+				else {
+					if (stream.live === true) {
+						stream.live = false;
+						streamsOffline.push(stream as StreamOffline);
+					}
+				}
+			}
+			streams.set(entry.user_id, stream);
+		}
+
+		if (streamsLive.length > 0)
+			Module.emit("streamsLive", streamsLive);
+		if (streamsOffline.length > 0)
+			Module.emit("streamsOffline", streamsOffline);
+		if (streamsUpdate.length > 0)
+			Module.emit("streamsUpdate", streamsUpdate);
+		return returnEvents ? [streams, {streamsLive, streamsUpdate, streamsOffline}] : streams;
 	}
 }
+
+export interface StreamsFetchOptions {
+	userID?: string | string[];
+	force?: true;
+	returnEvents?: true;
+}
+
+export type StreamEventsParameters = {
+	[K in "streamsLive" | "streamsUpdate" | "streamsOffline"]: ModuleEvents[K][0];
+};

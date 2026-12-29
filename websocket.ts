@@ -1,4 +1,4 @@
-import Module, { UserState, type UserStateUnavailableFields } from "./index.js";
+import Module, { type UserUnavailable } from "./index.js";
 import TerminalCommandInit from "./terminal-commands/init.js";
 
 import { createHash, getHashes } from "crypto";
@@ -6,6 +6,11 @@ import * as Twitch from "twitch.ts";
 
 export default class WebSocket extends Twitch.EventSub.WebSocket {
 	readonly subscriptions: Subscriptions = new Subscriptions();
+	private readonly pendingSubscriptions = new Map<string, Promise<SubscriptionEnabled>>();
+	private waitingForSessionWelcome = false;
+	private sessionWelcomePromise: Promise<void> | undefined;
+	private resolveSessionWelcome: (() => void) | undefined;
+	private hasReceivedSessionWelcome = false;
 
 	constructor(protocols?: string | string[] | undefined, options?: Twitch.EventSub.WebSocketOptions | undefined) {
 		options ??= {};
@@ -13,6 +18,8 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 		super(protocols, options);
 
 		this.on("session_welcome", (message, isReconnectedByTwitch) => this.onSessionWelcome(message, isReconnectedByTwitch));
+		this.on("session_reconnect", () => this.waitingForSessionWelcome = true);
+		this.on("close", () => this.waitingForSessionWelcome = true);
 		this.on("revocation", message => this.onRevocation(message));
 	}
 
@@ -21,35 +28,51 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 	}
 	async subscribe<RequestBody extends Twitch.EventSub.RequestBody>(sub: Subscription<RequestBody>, force?: boolean): Promise<SubscriptionEnabled<RequestBody>> {
 		if (!(force || !sub.isEnabled())) return sub;
+
+		const pending = this.pendingSubscriptions.get(sub.internalID);
+		if (pending != null)
+			return pending as Promise<SubscriptionEnabled<RequestBody>>;
+
+		const request = this.subscribeRequest(sub);
+		this.pendingSubscriptions.set(sub.internalID, request as Promise<SubscriptionEnabled>);
+		try {
+			return await request;
+		}
+		finally {
+			if (this.pendingSubscriptions.get(sub.internalID) === request)
+				this.pendingSubscriptions.delete(sub.internalID);
+		}
+	}
+	private async subscribeRequest<RequestBody extends Twitch.EventSub.RequestBody>(sub: Subscription<RequestBody>): Promise<SubscriptionEnabled<RequestBody>> {
 		await this.openAndWaitForSessionWelcome();
 
-		const result = await Module.authorization.request(Twitch.Helix.CreateEventSubSubscription.axiosRequest, {data: sub.toJSON(this.session.id)});
-		if (!result.ok) {
-			if (result.status === 409) {
-				const match = result.message.match(/subscription already exists;.+id=([\w-]+)/);
-				const existingID = match?.[1];
-				if (existingID == null)
-					return Module.fatalWithDisabling(`Subscribing to event ${sub.type} failed`, {causedBy: `Getting id from message returned ${existingID}`, args: {condition: sub.condition, ...result}});
+		const result = await Module.authorization.createEventSubSubscription({data: sub.toJSON(this.session.id)});
+		if (result.ok)
+			return sub.departialize(result.data[0]);
 
-				const resultDelete = await Module.authorization.request(Twitch.Helix.DeleteEventSubSubscription.axiosRequest, {id: existingID});
-				if (!resultDelete.ok)
-					return Module.fatalWithDisabling(`Subscribing to event ${sub.type} failed`, {causedBy: `Deleting previous subscription failed`, args: {condition: sub.condition, existingID,
-						...Object.fromEntries(Object.entries(result).map(([k, v]) => [`${k} (from POST)`, v])),
-						...Object.fromEntries(Object.entries(resultDelete).map(([k, v]) => [`${k} (from DELETE)`, v])),
-					}});
-				Module.log.verbose(`Unsubscribed from previous existent event ${sub.type}`, {args: {condition: sub.condition, existingID}});
-				return this.subscribe(sub, force);
-			}
-			return Module.fatalWithDisabling(`Subscribing to event ${sub.type} failed`, {args: {condition: sub.condition, ...result}});
+		if (result.status === 409) {
+			const match = result.message.match(/subscription already exists;.+id=([\w-]+)/);
+			const existingID = match?.[1];
+			if (existingID == null)
+				return Module.fatalWithDisabling(`Subscribing to event ${sub.type} failed`, {causedBy: `Getting id from message returned ${existingID}`, args: {condition: sub.condition, ...result}});
+
+			const resultDelete = await Module.authorization.deleteEventSubSubscription({id: existingID});
+			if (!resultDelete.ok)
+				return Module.fatalWithDisabling(`Subscribing to event ${sub.type} failed`, {causedBy: `Deleting previous subscription failed`, args: {condition: sub.condition, existingID,
+					...Object.fromEntries(Object.entries(result).map(([k, v]) => [`${k} (from POST)`, v])),
+					...Object.fromEntries(Object.entries(resultDelete).map(([k, v]) => [`${k} (from DELETE)`, v])),
+				}});
+			Module.log.verbose(`Unsubscribed from previous existent event ${sub.type}`, {args: {condition: sub.condition, existingID}});
+			return this.subscribeRequest(sub);
 		}
 
-		return sub.departialize(result.data[0]);
+		return Module.fatalWithDisabling(`Subscribing to event ${sub.type} failed`, {args: {condition: sub.condition, ...result}});
 	}
 	async unsubscribe<RequestBody extends Twitch.EventSub.RequestBody>(sub: Subscription<RequestBody>) {
 		if (!sub.isEnabled())
 			return false;
 
-		const result = await Module.authorization.request(Twitch.Helix.DeleteEventSubSubscription.axiosRequest, {id: sub.id});
+		const result = await Module.authorization.deleteEventSubSubscription({id: sub.id});
 		if (!result.ok) {
 			if (result.status === 404)
 				return false;
@@ -65,7 +88,7 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 	async subscribeAll(ids?: string[], force?: boolean) {
 		for (const id of ids ?? this.subscriptions.keys()) {
 			const sub = this.subscriptions.get(id);
-			if (sub == null) continue;
+			if (sub == null || (sub.isEnabled() && !force)) continue;
 			await this.subscribe(sub, force);
 		}
 	}
@@ -79,10 +102,12 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 
 	/** @returns Was opened? */
 	async openAndWaitForSessionWelcome() {
-		if (this.opened) return false;
-
-		this.open();
-		await new Promise<void>(resolve => this.once("session_welcome", message => resolve()));
+		if (this.opened && !this.waitingForSessionWelcome) return false;
+		if (this.sessionWelcomePromise == null) {
+			this.sessionWelcomePromise = new Promise<void>(resolve => this.resolveSessionWelcome = resolve);
+		}
+		if (!this.opened) this.open();
+		await this.sessionWelcomePromise;
 		return true;
 	}
 	/**
@@ -98,7 +123,19 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 	}
 
 	protected async onSessionWelcome(message: Twitch.EventSub.MessageWelcome, isReconnectedByTwitch: boolean) {
-		if (!isReconnectedByTwitch) await this.subscribeAll(undefined, true);
+		const isFirstSession = !this.hasReceivedSessionWelcome;
+		this.hasReceivedSessionWelcome = true;
+		this.waitingForSessionWelcome = false;
+		this.resolveSessionWelcome?.();
+		this.resolveSessionWelcome = undefined;
+		this.sessionWelcomePromise = undefined;
+		if (isReconnectedByTwitch || !isFirstSession)
+			Module.log.info("EventSub WS reconnected");
+		else
+			Module.log.info("EventSub WS connected");
+
+		if (!isReconnectedByTwitch)
+			await this.subscribeAll(undefined, !isFirstSession);
 	}
 	protected onRevocation(message: Twitch.EventSub.MessageRevocation) {
 		if (message.payload.subscription.status === "authorization_revoked") {
@@ -119,14 +156,14 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 		}
 		if (user_ids.length > 0) {
 			Module.log.warn("The user in the condition object is no longer a Twitch user", {args: {...message.payload.subscription}});
-			const notAvailableUsers: (UserState & UserStateUnavailableFields)[] = [];
+			const notAvailableUsers: UserUnavailable[] = [];
 			for (const id of user_ids) {
 				const user = Module.users.get(id);
 				if (user == null) continue;
 
 				if (user.available !== false) {
 					user.available = false;
-					notAvailableUsers.push(user as UserState & UserStateUnavailableFields);
+					notAvailableUsers.push(user as UserUnavailable);
 				}
 			}
 			if (notAvailableUsers.length > 0)

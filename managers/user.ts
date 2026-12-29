@@ -1,241 +1,264 @@
-import Module from "../index.js";
-import { UserState, type UserStateAvailableFields, type UserStateUnavailableFields } from "../states/user.js";
-import { Helix } from "twitch.ts";
+import Module, {
+	User,
+	type UserAvailable,
+	type UserUnavailable,
+	type UserPreviousValues,
+	type StreamsFetchOptions,
+	Stream,
+	type StreamEventsParameters,
+	type StreamFetchOptions,
+} from "../index.js";
+import type { Helix } from "twitch.ts";
 
-export type UserStatePreviousValues = Pick<UserState, "login" | "name" | "type" | "broadcasterType" | "description" | "profileImage" | "offlineImage">;
-
-export class UserStateManager/*<_ChannelState extends ChannelState = ChannelState>*/ extends Map<string, UserState> {
+export class UserManager extends Map<string, User> {
 	getOrCreate(user_id: string) {
-		let state = this.get(user_id);
-		if (state != null) return state;
+		let user = this.get(user_id);
+		if (user != null) return user;
 
-		state = new UserState(user_id)/* as _ChannelState*/;
-		this.set(state.id, state);
-		return state;
+		user = new User(user_id);
+		this.set(user.id, user);
+		return user;
 	}
 
 	async search(options: Omit<Helix.SearchChannels.RequestQueryParameters, "after" | "first"> & { first: 1 }): Promise<UsersSearchResult>;
 	async search(options: Omit<Helix.SearchChannels.RequestQueryParameters, "after">): Promise<UsersSearchResults>;
 	async search(options: Omit<Helix.SearchChannels.RequestQueryParameters, "after">) {
-		const result = await Module.authorization.request(Helix.SearchChannels.axiosRequest, options);
+		const result = await Module.authorization.searchChannels(options);
 		if (!result.ok)
 			return Module.fatalWithDisabling("Module was disabled", {causedBy: `Searching channels (query: ${options.query}) information failed`, args: result});
 
 		return (options.first != null && options.first > 2) ? new UsersSearchResults().add(...result.data) : new UsersSearchResult(result.data[0]);
 	}
 
-	async fetch(ids: string[], force?: boolean): Promise<Map<string, UserState & (UserStateAvailableFields | UserStateUnavailableFields)>>;
-	async fetch(id: string, force?: boolean): Promise<UserState & (UserStateAvailableFields | UserStateUnavailableFields)>;
+	async fetch(ids: string[], force?: boolean): Promise<Map<string, User>>;
+	async fetch(id: string, force?: boolean): Promise<User>;
 	async fetch(id_or_ids: string | string[], force?: boolean) {
 		if (typeof id_or_ids === "string") {
 			const id = id_or_ids;
 			if (!force) {
 				const user = this.get(id);
-				if (user != null && user.isCached()) return user;
+				if (user?.isCached()) return user;
 			}
 
-			const result = await Module.authorization.request(Helix.GetUsers.axiosRequest, {id});
+			const result = await Module.authorization.getUsers({id});
 			if (!result.ok)
 				return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting user information failed`, args: {id, ...result}});
 			return this.setFromGetUsersRequestData(result.data[0]?.id ?? id, result.data[0]);
 		}
 		else {
 			const ids = id_or_ids;
-			const users = new Map<string, UserState & (UserStateAvailableFields | UserStateUnavailableFields)>();
-			if (ids.length > 0) {
-				if (!force) {
-					for (let i = 0; i < ids.length; i++) {
-						const user = this.get(ids[i]);
-						if (user != null && user.isCached()) {
-							users.set(user.id, user as UserState & (UserStateAvailableFields | UserStateUnavailableFields));
-							ids.splice(i, 1);
-							i--;
-						}
+			const users = new Map<string, User>();
+			if (ids.length < 1) return users;
+
+			if (!force) {
+				for (let i = 0; i < ids.length; i++) {
+					const user = this.get(ids[i]);
+					if (user?.isCached()) {
+						users.set(user.id, user);
+						ids.splice(i, 1);
+						i--;
 					}
 				}
+			}
 
-				const result = await Module.authorization.request(Helix.GetUsers.axiosRequest, {id: ids});
+			if (ids.length > 0) {
+				const result = await Module.authorization.getUsers({id: ids});
 				if (!result.ok)
 					return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting users information failed`, args: {ids, ...result}});
-				this.setFromGetUsersRequest(result.data, users);
+				return this.setFromGetUsersRequest(users, result.data);
 			}
 			return users;
 		}
 	}
 
 	setFromGetUsersRequestData(user_id: string, entry: Helix.GetUsers.User | undefined) {
-		const state = this.getOrCreate(user_id);
-		if (state.isCached()) {
-			const previousValues: UserStatePreviousValues = {};
-
+		const user = this.getOrCreate(user_id);
+		if (user.isCached()) {
 			if (entry != null) {
-				state.partial = false;
-				state.id = entry.id;
-				if (state.login !== entry.login) {
-					previousValues["login"] = state.login;
-					state.login = entry.login;
+				let emitted = false;
+				const previousValues: UserPreviousValues = {};
+
+				user.partial = false;
+				user.id = entry.id;
+				if (user.login !== entry.login) {
+					previousValues["login"] = user.login;
+					user.login = entry.login;
 				}
-				if (state.name !== entry.display_name) {
-					previousValues["name"] = state.name;
-					state.name = entry.display_name;
+				if (user.name !== entry.display_name) {
+					previousValues["name"] = user.name;
+					user.name = entry.display_name;
 				}
 				const newType = entry.type === "" ? undefined : entry.type;
-				if (state.type !== newType) {
-					previousValues["type"] = state.type;
-					state.type = newType;
+				if (user.type !== newType) {
+					previousValues["type"] = user.type;
+					user.type = newType;
 				}
 				const newBroadcasterType = entry.broadcaster_type === "" ? undefined : entry.broadcaster_type;
-				if (state.broadcasterType !== newBroadcasterType) {
-					previousValues["broadcasterType"] = state.broadcasterType;
-					state.broadcasterType = newBroadcasterType;
+				if (user.broadcasterType !== newBroadcasterType) {
+					previousValues["broadcasterType"] = user.broadcasterType;
+					user.broadcasterType = newBroadcasterType;
 				}
 				const newDescription = entry.description.length > 0 ? entry.description : undefined;
-				if (state.description !== newDescription) {
-					previousValues["description"] = state.description;
-					state.description = newDescription;
+				if (user.description !== newDescription) {
+					previousValues["description"] = user.description;
+					user.description = newDescription;
 				}
-				if (state.profileImage !== entry.profile_image_url) {
-					previousValues["profileImage"] = state.profileImage;
-					state.profileImage = entry.profile_image_url;
+				if (user.profileImage !== entry.profile_image_url) {
+					previousValues["profileImage"] = user.profileImage;
+					user.profileImage = entry.profile_image_url;
 				}
 				const newOfflineImage = entry.offline_image_url.length > 0 ? entry.offline_image_url : undefined;
-				if (state.offlineImage !== newOfflineImage) {
-					previousValues["offlineImage"] = state.offlineImage;
-					state.offlineImage = newOfflineImage;
+				if (user.offlineImage !== newOfflineImage) {
+					previousValues["offlineImage"] = user.offlineImage;
+					user.offlineImage = newOfflineImage;
 				}
-				state.createdAt = entry.created_at;
+				user.createdAt = entry.created_at;
 
-				if (state.available !== true) {
-					state.available = true;
-					Module.emit("usersAvailable", [state as UserState & UserStateAvailableFields]);
+				if (user.available !== true) {
+					user.available = true;
+					if (!emitted) {
+						Module.emit("usersAvailable", [[user as UserAvailable, Object.keys(previousValues).length > 0 ? previousValues : undefined]]);
+						emitted = true;
+					}
+				}
+
+				if (!emitted && Object.keys(previousValues).length > 0) {
+					Module.emit("usersUpdate", [[user as UserAvailable, previousValues]]);
+					emitted = true;
 				}
 			}
 			else {
-				if (state.available !== false) {
-					state.available = false;
-					Module.emit("usersUnavailable", [state as UserState & UserStateUnavailableFields]);
+				if (user.available !== false) {
+					user.available = false;
+					Module.emit("usersUnavailable", [user as UserUnavailable]);
 				}
 			}
-
-			if (Object.keys(previousValues).length > 0)
-				Module.emit("usersUpdate", [[state as UserState & UserStateAvailableFields, previousValues]]);
 		}
 		else {
 			if (entry != null) {
-				state.partial = false;
-				state.available = true;
-				state.id = entry.id;
-				state.login = entry.login;
-				state.name = entry.display_name;
-				state.type = entry.type === "" ? undefined : entry.type;
-				state.broadcasterType = entry.broadcaster_type === "" ? undefined : entry.broadcaster_type;
-				state.description = entry.description.length > 0 ? entry.description : undefined;
-				state.profileImage = entry.profile_image_url;
-				state.offlineImage = entry.offline_image_url.length > 0 ? entry.offline_image_url : undefined;
-				state.createdAt = entry.created_at;
+				user.partial = false;
+				user.available = true;
+				user.id = entry.id;
+				user.login = entry.login;
+				user.name = entry.display_name;
+				user.type = entry.type === "" ? undefined : entry.type;
+				user.broadcasterType = entry.broadcaster_type === "" ? undefined : entry.broadcaster_type;
+				user.description = entry.description.length > 0 ? entry.description : undefined;
+				user.profileImage = entry.profile_image_url;
+				user.offlineImage = entry.offline_image_url.length > 0 ? entry.offline_image_url : undefined;
+				user.createdAt = entry.created_at;
 
-				if (state.available !== true) {
-					state.available = true;
-					Module.emit("usersAvailable", [state as UserState & UserStateAvailableFields]);
+				if (user.available !== true) {
+					user.available = true;
+					Module.emit("usersAvailable", [[user as UserAvailable, undefined]]);
 				}
 			}
 			else {
-				if (state.available !== false) {
-					state.available = false;
-					Module.emit("usersUnavailable", [state as UserState & UserStateUnavailableFields]);
+				if (user.available !== false) {
+					user.available = false;
+					Module.emit("usersUnavailable", [user as UserUnavailable]);
 				}
 			}
 		}
-		return state;
+		return user;
 	}
-	setFromGetUsersRequest(entries: Helix.GetUsers.User[], users?: Map<string, UserState & (UserStateAvailableFields | UserStateUnavailableFields)>) {
-		users ??= new Map();
-		const usersAvailable: (UserState & UserStateAvailableFields)[] = [];
-		const usersUnavailable: (UserState & UserStateUnavailableFields)[] = [];
-		const usersUpdate: [(UserState & UserStateAvailableFields), UserStatePreviousValues][] = [];
-		for (const entry of entries) {
-			const state = this.getOrCreate(entry.id);
-			if (state.isCached()) {
-				const previousValues: UserStatePreviousValues = {};
 
+	setFromGetUsersRequest(users: Map<string, User>, entries: Helix.GetUsers.User[]) {
+		const usersAvailable: [UserAvailable, UserPreviousValues][] = [];
+		const usersUnavailable: UserUnavailable[] = [];
+		const usersUpdate: [UserAvailable, UserPreviousValues][] = [];
+		const mappedEntries = Object.fromEntries(entries.map(e => [e.id, e]));
+		for (const id of [...users.keys(), ...Object.keys(mappedEntries)]) {
+			const user = this.getOrCreate(id);
+			const entry: Helix.GetUsers.User | undefined = mappedEntries[id];
+			if (user.isCached()) {
 				if (entry != null) {
-					state.partial = false;
-					state.id = entry.id;
-					if (state.login !== entry.login) {
-						previousValues["login"] = state.login;
-						state.login = entry.login;
+					let emitted = false;
+					const previousValues: UserPreviousValues = {};
+
+					user.partial = false;
+					user.id = entry.id;
+					if (user.login !== entry.login) {
+						previousValues["login"] = user.login;
+						user.login = entry.login;
 					}
-					if (state.name !== entry.display_name) {
-						previousValues["name"] = state.name;
-						state.name = entry.display_name;
+					if (user.name !== entry.display_name) {
+						previousValues["name"] = user.name;
+						user.name = entry.display_name;
 					}
 					const newType = entry.type === "" ? undefined : entry.type;
-					if (state.type !== newType) {
-						previousValues["type"] = state.type;
-						state.type = newType;
+					if (user.type !== newType) {
+						previousValues["type"] = user.type;
+						user.type = newType;
 					}
 					const newBroadcasterType = entry.broadcaster_type === "" ? undefined : entry.broadcaster_type;
-					if (state.broadcasterType !== newBroadcasterType) {
-						previousValues["broadcasterType"] = state.broadcasterType;
-						state.broadcasterType = newBroadcasterType;
+					if (user.broadcasterType !== newBroadcasterType) {
+						previousValues["broadcasterType"] = user.broadcasterType;
+						user.broadcasterType = newBroadcasterType;
 					}
 					const newDescription = entry.description.length > 0 ? entry.description : undefined;
-					if (state.description !== newDescription) {
-						previousValues["description"] = state.description;
-						state.description = newDescription;
+					if (user.description !== newDescription) {
+						previousValues["description"] = user.description;
+						user.description = newDescription;
 					}
-					if (state.profileImage !== entry.profile_image_url) {
-						previousValues["profileImage"] = state.profileImage;
-						state.profileImage = entry.profile_image_url;
+					if (user.profileImage !== entry.profile_image_url) {
+						previousValues["profileImage"] = user.profileImage;
+						user.profileImage = entry.profile_image_url;
 					}
 					const newOfflineImage = entry.offline_image_url.length > 0 ? entry.offline_image_url : undefined;
-					if (state.offlineImage !== newOfflineImage) {
-						previousValues["offlineImage"] = state.offlineImage;
-						state.offlineImage = newOfflineImage;
+					if (user.offlineImage !== newOfflineImage) {
+						previousValues["offlineImage"] = user.offlineImage;
+						user.offlineImage = newOfflineImage;
 					}
-					state.createdAt = entry.created_at;
+					user.createdAt = entry.created_at;
 
-					if (state.available !== true) {
-						state.available = true;
-						Module.emit("usersAvailable", [state as UserState & UserStateAvailableFields]);
+					if (user.available !== true) {
+						user.available = true;
+						if (!emitted) {
+							Module.emit("usersAvailable", [[user as UserAvailable, Object.keys(previousValues).length > 0 ? previousValues : undefined]]);
+							emitted = true;
+						}
+					}
+
+					if (!emitted && Object.keys(previousValues).length > 0) {
+						Module.emit("usersUpdate", [[user as UserAvailable, previousValues]]);
+						emitted = true;
 					}
 				}
 				else {
-					if (state.available !== false) {
-						state.available = false;
-						Module.emit("usersUnavailable", [state as UserState & UserStateUnavailableFields]);
+					if (user.available !== false) {
+						user.available = false;
+						Module.emit("usersUnavailable", [user as UserUnavailable]);
 					}
 				}
-
-				if (Object.keys(previousValues).length > 0)
-					Module.emit("usersUpdate", [[state as UserState & UserStateAvailableFields, previousValues]]);
 			}
 			else {
 				if (entry != null) {
-					state.partial = false;
-					state.available = true;
-					state.id = entry.id;
-					state.login = entry.login;
-					state.name = entry.display_name;
-					state.type = entry.type === "" ? undefined : entry.type;
-					state.broadcasterType = entry.broadcaster_type === "" ? undefined : entry.broadcaster_type;
-					state.description = entry.description.length > 0 ? entry.description : undefined;
-					state.profileImage = entry.profile_image_url;
-					state.offlineImage = entry.offline_image_url.length > 0 ? entry.offline_image_url : undefined;
-					state.createdAt = entry.created_at;
+					user.partial = false;
+					user.available = true;
+					user.id = entry.id;
+					user.login = entry.login;
+					user.name = entry.display_name;
+					user.type = entry.type === "" ? undefined : entry.type;
+					user.broadcasterType = entry.broadcaster_type === "" ? undefined : entry.broadcaster_type;
+					user.description = entry.description.length > 0 ? entry.description : undefined;
+					user.profileImage = entry.profile_image_url;
+					user.offlineImage = entry.offline_image_url.length > 0 ? entry.offline_image_url : undefined;
+					user.createdAt = entry.created_at;
 
-					if (state.available !== true) {
-						state.available = true;
-						Module.emit("usersAvailable", [state as UserState & UserStateAvailableFields]);
+					if (user.available !== true) {
+						user.available = true;
+						Module.emit("usersAvailable", [[user as UserAvailable, undefined]]);
 					}
 				}
 				else {
-					if (state.available !== false) {
-						state.available = false;
-						Module.emit("usersUnavailable", [state as UserState & UserStateUnavailableFields]);
+					if (user.available !== false) {
+						user.available = false;
+						Module.emit("usersUnavailable", [user as UserUnavailable]);
 					}
 				}
 			}
+			users.set(entry.id, user);
 		}
 
 		if (usersAvailable.length > 0)
@@ -259,8 +282,11 @@ export class UsersSearchResults extends Map<string, UsersSearchResult> {
 	async fetchUsers() {
 		return Module.users.fetch(Array.from(this.keys()));
 	}
-	async fetchStreams() {
-		return Module.streams.fetch(Array.from(this.keys()));
+
+	async fetchStreams(options: Omit<StreamsFetchOptions, "userID"> & { returnEvents: true; }): Promise<[Map<string, Stream>, StreamEventsParameters]>;
+	async fetchStreams(options?: Omit<StreamsFetchOptions, "userID"> & { returnEvents?: undefined; }): Promise<Map<string, Stream>>;
+	async fetchStreams(options?: Omit<StreamsFetchOptions, "userID">) {
+		return Module.streams.fetch({...options, userID: Array.from(this.keys())}) as Promise<Map<string, Stream> | [Map<string, Stream>, StreamEventsParameters]>;
 	}
 }
 
@@ -306,7 +332,9 @@ export class UsersSearchResult {
 		return Module.users.fetch(this.id);
 	}
 
-	async fetchStream() {
-		return Module.streams.fetch(this.id);
+	async fetchStream(options: StreamFetchOptions & { returnEvents: true; }): Promise<[Stream, StreamEventsParameters]>;
+	async fetchStream(options?: StreamFetchOptions & { returnEvents?: undefined; }): Promise<Stream>;
+	async fetchStream(options?: StreamFetchOptions) {
+		return Module.streams.fetch({...options, userID: this.id}) as Promise<Stream | [Stream, StreamEventsParameters]>;
 	}
 }

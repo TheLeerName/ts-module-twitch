@@ -1,50 +1,7 @@
-import Module from "../index.js";
-import { Helix } from "twitch.ts";
+import Module, { type StreamEventsParameters, type StreamsFetchOptions } from "../index.js";
+import type { Helix } from "twitch.ts";
 
-//export class Games extends Array<string> {
-	/** @returns If `game` wasn't added, then `-1`, otherwise new length of array */
-	/*add(game: string) {
-		if (this.length < 1)
-			return this.push(game);
-		if (this[this.length - 1] !== game)
-			return this.push(game);
-		return -1;
-	}
-	clear() {
-		while (this.length > 0) this.pop();
-		return this;
-	}
-}*/
-
-export interface IStreamState {
-	/** The ID of the user that’s broadcasting the stream. */
-	userID: string;
-	live: boolean;
-	/** An ID that identifies the stream. */
-	id: string;
-	/** The user’s login name. */
-	//userLogin: string;
-	/** The user’s display name. */
-	//userName: string;
-	/** The ID of the category or game being streamed. */
-	gameID?: string;
-	/** The name of the category or game being streamed. */
-	gameName?: string;
-	/** The stream's title. */
-	title?: string;
-	/** The tags applied to the stream. */
-	tags: string[];
-	/** **Integer**. The number of users watching the stream. */
-	viewerCount: number;
-	/** The UTC date and time (in RFC3339 format) of when the broadcast began. */
-	startedAt: string;
-	/** The language that the stream uses. This is an ISO 639-1 two-letter language code or `other` if the stream uses a language not in the list of [supported stream languages](https://help.twitch.tv/s/article/languages-on-twitch#streamlang). */
-	language: string;
-	/** A URL to an image of a frame from the last 5 minutes of the stream. Replace the width and height placeholders in the URL ({width}x{height}) with the size of the image you want, in pixels. */
-	thumbnailURL: string;
-}
-
-export class StreamState implements Partial<IStreamState> {
+export class Stream implements Partial<IStream> {
 	partial = true;
 	userID: string;
 	live?: boolean;
@@ -74,19 +31,20 @@ export class StreamState implements Partial<IStreamState> {
 		this.userID = userID;
 	}
 
-	isCached(): this is this & StreamStateCachedFields {
-		return (this as any).partial === false;
+	isCached(): this is StreamCached {
+		return this.partial === false;
 	}
-	isLive(): this is this & StreamStateLiveFields {
+	isLive(): this is StreamLive {
 		return this.isCached() && this.live === true;
 	}
-	isOffline(): this is this & StreamStateOfflineFields {
-		return this.live === false;
+	isOffline(): this is StreamOffline {
+		return this.isCached() && this.live === false;
 	}
 
-	async fetch() {
-		await this.manager.fetch(this.userID);
-		return this as this & (StreamStateLiveFields | StreamStateOfflineFields);
+	async fetch(options: StreamFetchOptions & { returnEvents: true; }): Promise<[Stream, StreamEventsParameters]>;
+	async fetch(options?: StreamFetchOptions & { returnEvents?: undefined; }): Promise<Stream>;
+	async fetch(options?: StreamFetchOptions) {
+		return this.manager.fetch({...options, userID: this.userID}) as Promise<Stream | [Stream, StreamEventsParameters]>;
 	}
 
 	setFromGetStreamsRequestData(entry?: Helix.GetStreams.Stream) {
@@ -95,7 +53,7 @@ export class StreamState implements Partial<IStreamState> {
 	}
 }
 
-export interface StreamStateCachedFields {
+export interface StreamCached extends Stream {
 	partial: false;
 	live: boolean;
 	id: string;
@@ -106,10 +64,42 @@ export interface StreamStateCachedFields {
 	thumbnailURL: string;
 }
 
-export interface StreamStateLiveFields extends StreamStateCachedFields {
+export interface StreamLive extends StreamCached {
 	live: true;
 }
 
-export interface StreamStateOfflineFields {
+export interface StreamOffline extends StreamCached {
 	live: false;
+}
+
+export type StreamPreviousValues = Pick<Stream, "live" | "gameID" | "gameName" | "title" | "tags" | "viewerCount" | "language" | "thumbnailURL">;
+
+export type StreamFetchOptions = Omit<StreamsFetchOptions, "userID">;
+
+export interface IStream {
+	/** The ID of the user that’s broadcasting the stream. */
+	userID: string;
+	live: boolean;
+	/** An ID that identifies the stream. */
+	id: string;
+	/** The user’s login name. */
+	//userLogin: string;
+	/** The user’s display name. */
+	//userName: string;
+	/** The ID of the category or game being streamed. */
+	gameID?: string;
+	/** The name of the category or game being streamed. */
+	gameName?: string;
+	/** The stream's title. */
+	title?: string;
+	/** The tags applied to the stream. */
+	tags: string[];
+	/** **Integer**. The number of users watching the stream. */
+	viewerCount: number;
+	/** The UTC date and time (in RFC3339 format) of when the broadcast began. */
+	startedAt: string;
+	/** The language that the stream uses. This is an ISO 639-1 two-letter language code or `other` if the stream uses a language not in the list of [supported stream languages](https://help.twitch.tv/s/article/languages-on-twitch#streamlang). */
+	language: string;
+	/** A URL to an image of a frame from the last 5 minutes of the stream. Replace the width and height placeholders in the URL ({width}x{height}) with the size of the image you want, in pixels. */
+	thumbnailURL: string;
 }

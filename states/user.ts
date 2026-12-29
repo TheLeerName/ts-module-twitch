@@ -1,15 +1,10 @@
 import Module from "../index.js";
-import { Helix } from "twitch.ts";
+import type { Helix } from "twitch.ts";
 
-export type UserType = Exclude<Helix.GetUsers.User["type"], ""> | undefined;
-export type BroadcasterType = Exclude<Helix.GetUsers.User["broadcaster_type"], ""> | undefined;
-
-export class UserState {
+export class User implements Partial<Pick<Helix.GetUsers.User, "id" | "login" | "description">> {
 	partial = true;
 	available = false;
-	/** An ID that identifies the user. */
 	id: string;
-	/** The user’s login name. */
 	login?: string;
 	/** The user’s display name. */
 	name?: string;
@@ -28,7 +23,6 @@ export class UserState {
 	 * - `undefined` — A normal broadcaster
 	 */
 	broadcasterType?: BroadcasterType;
-	/** The user’s description of their channel. */
 	description?: string;
 	/** A URL to the user’s profile image. */
 	profileImage?: string;
@@ -48,19 +42,27 @@ export class UserState {
 		this.id = id;
 	}
 
-	isCached(): this is this & UserStateCachedFields {
+	isCached(): this is UserCached {
 		return !this.partial;
 	}
-	isAvailable(): this is this & UserStateAvailableFields {
+	isAvailable(): this is UserAvailable {
 		return !this.partial && this.available;
 	}
-	isUnavailable(): this is this & UserStateUnavailableFields {
+	isUnavailable(): this is UserUnavailable {
 		return !this.available;
+	}
+
+	getVODSavingTime(): number {
+		switch(this.broadcasterType) {
+			case "partner":   return 5184000000; // 60 days in ms
+			case "affiliate": return 1209600000; // 14 days in ms
+			default:          return 604800000;  // 7 days in ms
+		}
 	}
 
 	async fetch() {
 		await this.manager.fetch(this.id);
-		return this as this & (UserStateAvailableFields | UserStateUnavailableFields);
+		return this;
 	}
 
 	setFromGetUsersRequestData(entry?: Helix.GetUsers.User) {
@@ -69,7 +71,7 @@ export class UserState {
 	}
 }
 
-export interface UserStateCachedFields {
+export interface UserCached extends User {
 	partial: false;
 	login: string;
 	name: string;
@@ -77,10 +79,15 @@ export interface UserStateCachedFields {
 	createdAt: string;
 }
 
-export interface UserStateAvailableFields extends UserStateCachedFields {
+export interface UserAvailable extends UserCached {
 	available: true;
 }
 
-export interface UserStateUnavailableFields {
+export interface UserUnavailable extends User {
 	available: false;
 }
+
+export type UserPreviousValues = Pick<User, "login" | "name" | "type" | "broadcasterType" | "description" | "profileImage" | "offlineImage">;
+
+export type UserType = Exclude<Helix.GetUsers.User["type"], ""> | undefined;
+export type BroadcasterType = Exclude<Helix.GetUsers.User["broadcaster_type"], ""> | undefined;
