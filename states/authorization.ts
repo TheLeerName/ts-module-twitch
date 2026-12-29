@@ -116,6 +116,10 @@ export class AuthorizationState {
 		return Module.apiTasks.queue(`videos/get/${JSON.stringify(params)})}`, signal => this.request(Twitch.Helix.GetVideos.axiosRequest, {...params, config: {signal}}));
 	}
 
+	async sendShoutout(params: Omit<Twitch.Helix.SendShoutout.RequestParameters, "client_id" | "token">) {
+		return Module.apiTasks.queue(`shoutout/send/${JSON.stringify(params)})}`, signal => this.request(Twitch.Helix.SendShoutout.axiosRequest, {...params, config: {signal}}));
+	}
+
 	async request<Parameters extends Twitch.RequestParameters = Twitch.RequestParameters, Response extends Twitch.Data | Twitch.Error = Twitch.Data | Twitch.Error>(func: (params: Parameters) => Promise<Response>, params: Omit<Parameters, "client_id" | "token">): Promise<Response> {
 		const result = await func({
 			client_id: this.client_id,
