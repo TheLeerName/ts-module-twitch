@@ -1,23 +1,27 @@
 import Module, {
+	type ModuleEvents,
 	User,
 	type UserAvailable,
 	type UserUnavailable,
 	type UserPreviousValues,
-	type StreamsFetchOptions,
-	Stream,
-	type StreamEventsParameters,
+	type UserFetchOptions,
 	type StreamFetchOptions,
 } from "../index.js";
-import type { Helix } from "twitch.ts";
+import type { EventSub, Helix } from "twitch.ts";
 
 export class UserManager extends Map<string, User> {
-	getOrCreate(user_id: string) {
-		let user = this.get(user_id);
+	getOrCreate<_User extends User = User>(user_id: string) {
+		let user = this.get(user_id) as _User | undefined;
 		if (user != null) return user;
 
-		user = new User(user_id);
+		user = new User(user_id) as _User;
 		this.set(user.id, user);
 		return user;
+	}
+
+	getFirstByLogin(login: string) {
+		for (const user of this.values()) if (user.login != null && user.login === login) return user;
+		return undefined;
 	}
 
 	async search(options: Omit<Helix.SearchChannels.RequestQueryParameters, "after" | "first"> & { first: 1 }): Promise<UsersSearchResult>;
@@ -30,12 +34,13 @@ export class UserManager extends Map<string, User> {
 		return (options.first != null && options.first > 2) ? new UsersSearchResults().add(...result.data) : new UsersSearchResult(result.data[0]);
 	}
 
-	async fetch(ids: string[], force?: boolean): Promise<Map<string, User>>;
-	async fetch(id: string, force?: boolean): Promise<User>;
-	async fetch(id_or_ids: string | string[], force?: boolean) {
-		if (typeof id_or_ids === "string") {
-			const id = id_or_ids;
-			if (!force) {
+	async fetch(options: UsersFetchOptions & { id?: undefined; login: string; }): Promise<User | undefined>;
+	async fetch(options: UsersFetchOptions & { id: string; login?: undefined; }): Promise<User>;
+	async fetch(options?: UsersFetchOptions): Promise<Map<string, User>>;
+	async fetch(options?: UsersFetchOptions) {
+		if (typeof options?.id === "string") {
+			const id = options.id;
+			if (!options.force) {
 				const user = this.get(id);
 				if (user?.isCached()) return user;
 			}
@@ -43,14 +48,39 @@ export class UserManager extends Map<string, User> {
 			const result = await Module.authorization.getUsers({id});
 			if (!result.ok)
 				return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting user information failed`, args: {id, ...result}});
-			return this.setFromGetUsersRequestData(result.data[0]?.id ?? id, result.data[0]);
+			return this.setFromGetUsers(result.data[0]?.id ?? id, result.data);
+		}
+		if (typeof options?.login === "string") {
+			const login = options.login;
+			if (!options.force) {
+				const user = this.getFirstByLogin(login);
+				if (user?.isCached()) return user;
+			}
+
+			const result = await Module.authorization.getUsers({login});
+			if (!result.ok)
+				return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting user information failed`, args: {login, ...result}});
+			const id: string | undefined = result.data[0]?.id;
+			return id != null ? this.setFromGetUsers(id, result.data) : undefined;
 		}
 		else {
-			const ids = id_or_ids;
-			const users = new Map<string, User>();
-			if (ids.length < 1) return users;
+			const [ids, logins] = (() => {
+				const ids = [];
+				if (options?.id != null)
+					ids.push(...options.id);
 
-			if (!force) {
+				const logins = [];
+				if (options?.login != null)
+					logins.push(...options.login);
+
+				if (ids.length < 1 && logins.length < 1)
+					ids.push(...this.keys());
+				return [ids, logins];
+			})();
+			const users = new Map<string, User>();
+			if (ids.length < 1 && logins.length < 1) return users;
+
+			if (!options?.force) {
 				for (let i = 0; i < ids.length; i++) {
 					const user = this.get(ids[i]);
 					if (user?.isCached()) {
@@ -59,116 +89,44 @@ export class UserManager extends Map<string, User> {
 						i--;
 					}
 				}
+
+				for (let i = 0; i < logins.length; i++) {
+					const user = this.getFirstByLogin(logins[i]);
+					if (user?.isCached()) {
+						users.set(user.id, user);
+						logins.splice(i, 1);
+						i--;
+					}
+				}
 			}
 
-			if (ids.length > 0) {
-				const result = await Module.authorization.getUsers({id: ids});
+			if (ids.length > 0 || logins.length > 0) {
+				const result = await Module.authorization.getUsers({id: ids, login: logins});
 				if (!result.ok)
 					return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting users information failed`, args: {ids, ...result}});
-				return this.setFromGetUsersRequest(users, result.data);
+				return this.setFromGetUsers(users, result.data);
 			}
 			return users;
 		}
 	}
 
-	setFromGetUsersRequestData(user_id: string, entry: Helix.GetUsers.User | undefined) {
-		const user = this.getOrCreate(user_id);
-		if (user.isCached()) {
-			if (entry != null) {
-				let emitted = false;
-				const previousValues: UserPreviousValues = {};
+	setFromGetUsers(userID: string, entries: Helix.GetUsers.User[]): User;
+	setFromGetUsers(users: Map<string, User>, entries: Helix.GetUsers.User[]): Map<string, User>;
+	setFromGetUsers(userID_or_users: string | Map<string, User>, entries: Helix.GetUsers.User[]) {
+		const usersAvailable: ModuleEvents["usersAvailable"][0][0][] = [];
+		const usersUnavailable: ModuleEvents["usersUnavailable"][0][0][] = [];
+		const usersUpdate: ModuleEvents["usersUpdate"][0][0][] = [];
 
-				user.partial = false;
-				user.id = entry.id;
-				if (user.login !== entry.login) {
-					previousValues["login"] = user.login;
-					user.login = entry.login;
-				}
-				if (user.name !== entry.display_name) {
-					previousValues["name"] = user.name;
-					user.name = entry.display_name;
-				}
-				const newType = entry.type === "" ? undefined : entry.type;
-				if (user.type !== newType) {
-					previousValues["type"] = user.type;
-					user.type = newType;
-				}
-				const newBroadcasterType = entry.broadcaster_type === "" ? undefined : entry.broadcaster_type;
-				if (user.broadcasterType !== newBroadcasterType) {
-					previousValues["broadcasterType"] = user.broadcasterType;
-					user.broadcasterType = newBroadcasterType;
-				}
-				const newDescription = entry.description.length > 0 ? entry.description : undefined;
-				if (user.description !== newDescription) {
-					previousValues["description"] = user.description;
-					user.description = newDescription;
-				}
-				if (user.profileImage !== entry.profile_image_url) {
-					previousValues["profileImage"] = user.profileImage;
-					user.profileImage = entry.profile_image_url;
-				}
-				const newOfflineImage = entry.offline_image_url.length > 0 ? entry.offline_image_url : undefined;
-				if (user.offlineImage !== newOfflineImage) {
-					previousValues["offlineImage"] = user.offlineImage;
-					user.offlineImage = newOfflineImage;
-				}
-				user.createdAt = entry.created_at;
-
-				if (user.available !== true) {
-					user.available = true;
-					if (!emitted) {
-						Module.emit("usersAvailable", [[user as UserAvailable, Object.keys(previousValues).length > 0 ? previousValues : undefined]]);
-						emitted = true;
-					}
-				}
-
-				if (!emitted && Object.keys(previousValues).length > 0) {
-					Module.emit("usersUpdate", [[user as UserAvailable, previousValues]]);
-					emitted = true;
-				}
-			}
-			else {
-				if (user.available !== false) {
-					user.available = false;
-					Module.emit("usersUnavailable", [user as UserUnavailable]);
-				}
-			}
-		}
-		else {
-			if (entry != null) {
-				user.partial = false;
-				user.available = true;
-				user.id = entry.id;
-				user.login = entry.login;
-				user.name = entry.display_name;
-				user.type = entry.type === "" ? undefined : entry.type;
-				user.broadcasterType = entry.broadcaster_type === "" ? undefined : entry.broadcaster_type;
-				user.description = entry.description.length > 0 ? entry.description : undefined;
-				user.profileImage = entry.profile_image_url;
-				user.offlineImage = entry.offline_image_url.length > 0 ? entry.offline_image_url : undefined;
-				user.createdAt = entry.created_at;
-
-				if (user.available !== true) {
-					user.available = true;
-					Module.emit("usersAvailable", [[user as UserAvailable, undefined]]);
-				}
-			}
-			else {
-				if (user.available !== false) {
-					user.available = false;
-					Module.emit("usersUnavailable", [user as UserUnavailable]);
-				}
-			}
-		}
-		return user;
-	}
-
-	setFromGetUsersRequest(users: Map<string, User>, entries: Helix.GetUsers.User[]) {
-		const usersAvailable: [UserAvailable, UserPreviousValues][] = [];
-		const usersUnavailable: UserUnavailable[] = [];
-		const usersUpdate: [UserAvailable, UserPreviousValues][] = [];
 		const mappedEntries = Object.fromEntries(entries.map(e => [e.id, e]));
-		for (const id of [...users.keys(), ...Object.keys(mappedEntries)]) {
+		const isMap = typeof userID_or_users !== "string";
+		let ids = Object.keys(mappedEntries);
+		if (isMap)
+			ids.push(...userID_or_users.keys());
+		else
+			ids.push(userID_or_users);
+		// deduplication
+		ids = [...new Set(ids)];
+		for (const id of ids) {
 			const user = this.getOrCreate(id);
 			const entry: Helix.GetUsers.User | undefined = mappedEntries[id];
 			if (user.isCached()) {
@@ -215,20 +173,20 @@ export class UserManager extends Map<string, User> {
 					if (user.available !== true) {
 						user.available = true;
 						if (!emitted) {
-							Module.emit("usersAvailable", [[user as UserAvailable, Object.keys(previousValues).length > 0 ? previousValues : undefined]]);
+							usersAvailable.push([user as UserAvailable, Object.keys(previousValues).length > 0 ? previousValues : undefined]);
 							emitted = true;
 						}
 					}
 
 					if (!emitted && Object.keys(previousValues).length > 0) {
-						Module.emit("usersUpdate", [[user as UserAvailable, previousValues]]);
+						usersUpdate.push([user, previousValues]);
 						emitted = true;
 					}
 				}
 				else {
 					if (user.available !== false) {
 						user.available = false;
-						Module.emit("usersUnavailable", [user as UserUnavailable]);
+						usersUnavailable.push(user as UserUnavailable);
 					}
 				}
 			}
@@ -248,17 +206,17 @@ export class UserManager extends Map<string, User> {
 
 					if (user.available !== true) {
 						user.available = true;
-						Module.emit("usersAvailable", [[user as UserAvailable, undefined]]);
+						usersAvailable.push([user as UserAvailable, undefined]);
 					}
 				}
 				else {
 					if (user.available !== false) {
 						user.available = false;
-						Module.emit("usersUnavailable", [user as UserUnavailable]);
+						usersUnavailable.push(user as UserUnavailable);
 					}
 				}
 			}
-			users.set(entry.id, user);
+			if (isMap) userID_or_users.set(entry.id, user);
 		}
 
 		if (usersAvailable.length > 0)
@@ -267,7 +225,54 @@ export class UserManager extends Map<string, User> {
 			Module.emit("usersUnavailable", usersUnavailable);
 		if (usersUpdate.length > 0)
 			Module.emit("usersUpdate", usersUpdate);
-		return users;
+		return isMap ? userID_or_users : this.getOrCreate(userID_or_users);
+	}
+
+	setFromChannelChatMessageEvent(event: EventSub.ChannelChatMessage.PayloadEvent) {
+		const usersUpdate: ModuleEvents["usersUpdate"][0][0][] = [];
+		for (const prefix of ["broadcaster", "source_broadcaster", "chatter"]) {
+			const user_id: string | null = (event as any)[`${prefix}_user_id`];
+			if (user_id == null) return;
+
+			const previousValues: UserPreviousValues = {};
+			const user_login: string = (event as any)[`${prefix}_user_login`];
+			const user_name: string = (event as any)[`${prefix}_user_name`];
+
+			const user = this.getOrCreate(user_id);
+			if (user.isCached()) {
+				if (user.login !== user_login) {
+					previousValues["login"] = user.login;
+					user.login = user_login;
+				}
+				if (user.name !== user_name) {
+					previousValues["name"] = user.name;
+					user.name = user_name;
+				}
+
+				if (Object.keys(previousValues).length > 0)
+					usersUpdate.push([user, previousValues]);
+			}
+			else {
+				user.login = user_login;
+				user.name = user_name;
+			}
+		}
+		const broadcaster = this.getOrCreate(event.broadcaster_user_id);
+		broadcaster.login = event.broadcaster_user_login;
+		broadcaster.name = event.broadcaster_user_name;
+
+		if (event.source_broadcaster_user_id) {
+			const source_broadcaster = this.getOrCreate(event.source_broadcaster_user_id);
+			source_broadcaster.login = event.source_broadcaster_user_login!;
+			source_broadcaster.name = event.source_broadcaster_user_name!;
+		}
+
+		const chatter = this.getOrCreate(event.chatter_user_id);
+		chatter.login = event.chatter_user_login;
+		chatter.name = event.chatter_user_name;
+
+		if (usersUpdate.length > 0)
+			Module.emit("usersUpdate", usersUpdate);
 	}
 }
 
@@ -279,14 +284,12 @@ export class UsersSearchResults extends Map<string, UsersSearchResult> {
 		return this;
 	}
 
-	async fetchUsers() {
-		return Module.users.fetch(Array.from(this.keys()));
+	async fetchUsers(options?: UserFetchOptions) {
+		return Module.users.fetch({...options, id: Array.from(this.keys())});
 	}
 
-	async fetchStreams(options: Omit<StreamsFetchOptions, "userID"> & { returnEvents: true; }): Promise<[Map<string, Stream>, StreamEventsParameters]>;
-	async fetchStreams(options?: Omit<StreamsFetchOptions, "userID"> & { returnEvents?: undefined; }): Promise<Map<string, Stream>>;
-	async fetchStreams(options?: Omit<StreamsFetchOptions, "userID">) {
-		return Module.streams.fetch({...options, userID: Array.from(this.keys())}) as Promise<Map<string, Stream> | [Map<string, Stream>, StreamEventsParameters]>;
+	async fetchStreams(options?: StreamFetchOptions) {
+		return Module.streams.fetch({...options, userID: Array.from(this.keys())});
 	}
 }
 
@@ -328,13 +331,17 @@ export class UsersSearchResult {
 		this.profileImage = entry.thumbnail_url;
 	}
 
-	async fetchUser() {
-		return Module.users.fetch(this.id);
+	async fetchUser(options?: UserFetchOptions) {
+		return Module.users.fetch({...options, id: this.id});
 	}
 
-	async fetchStream(options: StreamFetchOptions & { returnEvents: true; }): Promise<[Stream, StreamEventsParameters]>;
-	async fetchStream(options?: StreamFetchOptions & { returnEvents?: undefined; }): Promise<Stream>;
 	async fetchStream(options?: StreamFetchOptions) {
-		return Module.streams.fetch({...options, userID: this.id}) as Promise<Stream | [Stream, StreamEventsParameters]>;
+		return Module.streams.fetch({...options, userID: this.id});
 	}
+}
+
+export interface UsersFetchOptions {
+	id?: string | string[];
+	login?: string | string[];
+	force?: true;
 }

@@ -1,4 +1,4 @@
-import Module from "../index.js";
+import Module, { type UsersFetchOptions } from "../index.js";
 import type { Helix } from "twitch.ts";
 
 export class User implements Partial<Pick<Helix.GetUsers.User, "id" | "login" | "description">> {
@@ -60,14 +60,8 @@ export class User implements Partial<Pick<Helix.GetUsers.User, "id" | "login" | 
 		}
 	}
 
-	async fetch() {
-		await this.manager.fetch(this.id);
-		return this;
-	}
-
-	setFromGetUsersRequestData(entry?: Helix.GetUsers.User) {
-		this.manager.setFromGetUsersRequestData(this.id, entry);
-		return this;
+	async fetch(options?: UserFetchOptions) {
+		return this.manager.fetch({...options, id: this.id});
 	}
 }
 
@@ -88,6 +82,8 @@ export interface UserUnavailable extends User {
 }
 
 export type UserPreviousValues = Pick<User, "login" | "name" | "type" | "broadcasterType" | "description" | "profileImage" | "offlineImage">;
+
+export type UserFetchOptions = Omit<UsersFetchOptions, "id">;
 
 export type UserType = Exclude<Helix.GetUsers.User["type"], ""> | undefined;
 export type BroadcasterType = Exclude<Helix.GetUsers.User["broadcaster_type"], ""> | undefined;

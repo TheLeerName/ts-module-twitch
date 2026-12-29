@@ -4,7 +4,7 @@ import { AuthorizationState } from "./states/authorization.js";
 import { StreamManager } from "./managers/stream.js";
 import { UserManager } from "./managers/user.js";
 import { VODManager } from "./managers/vod.js";
-import type { UserAvailable, UserUnavailable, UserPreviousValues } from "./states/user.js";
+import type { User, UserAvailable, UserUnavailable, UserPreviousValues } from "./states/user.js";
 import type { StreamLive, StreamOffline, StreamPreviousValues } from "./states/stream.js";
 import type { VODAvailable, VODUnavailable, VODPreviousValues } from "./states/vod.js";
 import TerminalCommandInit from "./terminal-commands/init.js";
@@ -18,8 +18,8 @@ export interface ModuleEvents {
 	beforeFirstTokenValidation: [twitch: Module];
 	afterFirstTokenValidation: [twitch: Module];
 	usersAvailable: [users: [UserAvailable, UserPreviousValues | undefined][]];
+	usersUpdate: [users: [User, UserPreviousValues][]];
 	usersUnavailable: [user: UserUnavailable[]];
-	usersUpdate: [users: [UserAvailable, UserPreviousValues][]];
 	streamsLive: [streams: [StreamLive, StreamPreviousValues | undefined][]];
 	streamsOffline: [streams: StreamOffline[]];
 	streamsUpdate: [streams: [StreamLive, StreamPreviousValues][]];

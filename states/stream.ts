@@ -1,5 +1,4 @@
-import Module, { type StreamEventsParameters, type StreamsFetchOptions } from "../index.js";
-import type { Helix } from "twitch.ts";
+import Module, { type StreamsFetchOptions } from "../index.js";
 
 export class Stream implements Partial<IStream> {
 	partial = true;
@@ -41,15 +40,8 @@ export class Stream implements Partial<IStream> {
 		return this.isCached() && this.live === false;
 	}
 
-	async fetch(options: StreamFetchOptions & { returnEvents: true; }): Promise<[Stream, StreamEventsParameters]>;
-	async fetch(options?: StreamFetchOptions & { returnEvents?: undefined; }): Promise<Stream>;
 	async fetch(options?: StreamFetchOptions) {
-		return this.manager.fetch({...options, userID: this.userID}) as Promise<Stream | [Stream, StreamEventsParameters]>;
-	}
-
-	setFromGetStreamsRequestData(entry?: Helix.GetStreams.Stream) {
-		this.manager.setFromGetStreamsRequestData(this.userID, entry);
-		return this;
+		return this.manager.fetch({...options, userID: this.userID});
 	}
 }
 

@@ -1,7 +1,7 @@
 import Module, {
-	type VODManager,
 	type User,
-	type VODManagerFetchOptionsWithID,
+	type VODManager,
+	type VODsFetchOptions,
 } from "../index.js";
 import type { Helix } from "twitch.ts";
 
@@ -33,9 +33,8 @@ export class VOD implements Partial<Pick<Helix.GetVideos.Video, "id" | "user_id"
 		return !this.partial && this.available;
 	}
 
-	async fetch(options?: Omit<VODManagerFetchOptionsWithID, "id">) {
-		await this.manager.fetch({...options, id: this.id});
-		return this;
+	async fetch(options?: VODFetchOptions) {
+		return await this.manager.fetch({...options, id: this.id});
 	}
 
 	readonly manager: VODManager;
@@ -71,3 +70,5 @@ export interface VODUnavailable extends VOD {
 }
 
 export type VODPreviousValues = Pick<VOD, "title" | "description" | "thumbnail_url" | "view_count" | "language" | "muted_segments">;
+
+export type VODFetchOptions = Omit<VODsFetchOptions, "id" | "user_id" | "stream_id" | "key">;
