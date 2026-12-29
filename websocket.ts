@@ -21,6 +21,9 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 		this.on("session_reconnect", () => this.waitingForSessionWelcome = true);
 		this.on("close", () => this.waitingForSessionWelcome = true);
 		this.on("revocation", message => this.onRevocation(message));
+		this.on("channel.chat.message", message => {
+			Module.users.setFromChannelChatMessageEvent(message.payload.event);
+		});
 	}
 
 	makeSubscription<RequestBody extends Twitch.EventSub.RequestBody>(event: (condition: RequestBody["condition"], transport: RequestBody["transport"]) => RequestBody, condition: RequestBody["condition"]) {
