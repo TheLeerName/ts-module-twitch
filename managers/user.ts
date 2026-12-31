@@ -103,7 +103,7 @@ export class UserManager extends Map<string, User> {
 			if (ids.length > 0 || logins.length > 0) {
 				const result = await Module.authorization.getUsers({id: ids, login: logins});
 				if (!result.ok)
-					return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting users information failed`, args: {ids, ...result}});
+					return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Getting users information failed`, args: {ids: ids.length > 0 ? ids : undefined, logins: logins.length > 0 ? logins : undefined, ...result}});
 				return this.setFromGetUsers(users, result.data);
 			}
 			return users;
