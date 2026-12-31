@@ -21,8 +21,35 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 		this.on("session_reconnect", () => this.waitingForSessionWelcome = true);
 		this.on("close", () => this.waitingForSessionWelcome = true);
 		this.on("revocation", message => this.onRevocation(message));
-		this.on("channel.chat.message", message => {
-			Module.users.setFromChannelChatMessageEvent(message.payload.event);
+
+		// integration with managers
+		this.on("channel.chat.message", message => Module.users.setFromEventSubData(
+			[["broadcaster", "source_broadcaster", "chatter"], message.payload.event],
+			[["user"], ...message.payload.event.message.fragments.filter(f => f.type === "mention").map(f => f.mention)],
+			[["parent", "thread"], message.payload.event.reply],
+		));
+		this.on("channel.chat.notification", message => Module.users.setFromEventSubData(
+			[["broadcaster", "source_broadcaster", "chatter", "gifter"], message.payload.event],
+			[["user"], ...message.payload.event.message.fragments.filter(f => f.type === "mention").map(f => f.mention)],
+			[["recipient"], (message.payload.event as any).sub_gift],
+			[["gifter"], (message.payload.event as any).gift_paid_upgrade],
+			[["gifter"], (message.payload.event as any).pay_it_forward],
+			[["user"], (message.payload.event as any).raid],
+			[["gifter"], (message.payload.event as any).shared_chat_gift_paid_upgrade],
+			[["gifter"], (message.payload.event as any).shared_chat_pay_it_forward],
+			[["user"], (message.payload.event as any).shared_chat_raid],
+		));
+		this.on("channel.shoutout.create", message => {
+			Module.users.setFromEventSubData([["broadcaster", "to_broadcaster", "moderator"], message.payload.event]);
+			Module.streams.setFromEventSubChannelShoutoutCreateData(message);
+		});
+		this.on("stream.offline", message => {
+			Module.users.setFromEventSubData([["broadcaster"], message.payload.event]);
+			Module.streams.setFromEventSubStreamOfflineData(message);
+		});
+		this.on("stream.online", message => {
+			Module.users.setFromEventSubData([["broadcaster"], message.payload.event]);
+			Module.streams.setFromEventSubStreamOnlineData(message);
 		});
 	}
 

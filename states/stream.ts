@@ -33,10 +33,10 @@ export class Stream implements Partial<IStream> {
 	isCached(): this is StreamCached {
 		return this.partial === false;
 	}
-	isLive(): this is StreamLive {
+	isLive(): this is this & StreamLiveFields {
 		return this.isCached() && this.live === true;
 	}
-	isOffline(): this is StreamOffline {
+	isOffline(): this is this & StreamOfflineFields {
 		return this.isCached() && this.live === false;
 	}
 
@@ -56,11 +56,11 @@ export interface StreamCached extends Stream {
 	thumbnailURL: string;
 }
 
-export interface StreamLive extends StreamCached {
+export interface StreamLiveFields {
 	live: true;
 }
 
-export interface StreamOffline extends StreamCached {
+export interface StreamOfflineFields {
 	live: false;
 }
 

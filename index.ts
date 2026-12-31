@@ -5,7 +5,7 @@ import { StreamManager } from "./managers/stream.js";
 import { UserManager } from "./managers/user.js";
 import { VODManager } from "./managers/vod.js";
 import type { User, UserAvailable, UserUnavailable, UserPreviousValues } from "./states/user.js";
-import type { StreamLive, StreamOffline, StreamPreviousValues } from "./states/stream.js";
+import type { Stream, StreamLiveFields, StreamOfflineFields, StreamPreviousValues } from "./states/stream.js";
 import type { VODAvailable, VODUnavailable, VODPreviousValues } from "./states/vod.js";
 import TerminalCommandInit from "./terminal-commands/init.js";
 
@@ -20,9 +20,9 @@ export interface ModuleEvents {
 	usersAvailable: [users: [UserAvailable, UserPreviousValues | undefined][]];
 	usersUpdate: [users: [User, UserPreviousValues][]];
 	usersUnavailable: [user: UserUnavailable[]];
-	streamsLive: [streams: [StreamLive, StreamPreviousValues | undefined][]];
-	streamsOffline: [streams: StreamOffline[]];
-	streamsUpdate: [streams: [StreamLive, StreamPreviousValues][]];
+	streamsLive: [streams: [Stream & StreamLiveFields, StreamPreviousValues | undefined][]];
+	streamsOffline: [streams: (Stream & StreamOfflineFields)[]];
+	streamsUpdate: [streams: [Stream, StreamPreviousValues][]];
 	vodsAvailable: [vods: [VODAvailable, VODPreviousValues | undefined][]];
 	vodsUnavailable: [vods: VODUnavailable[]];
 	vodsUpdate: [vods: [VODAvailable, VODPreviousValues][]];

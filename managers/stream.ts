@@ -1,11 +1,11 @@
 import Module, {
 	type ModuleEvents,
 	Stream,
-	type StreamLive,
-	type StreamOffline,
+	type StreamLiveFields,
+	type StreamOfflineFields,
 	type StreamPreviousValues,
 } from "../index.js";
-import type { Helix } from "twitch.ts";
+import type { EventSub, Helix } from "twitch.ts";
 
 /** key is user id */
 export class StreamManager extends Map<string, Stream> {
@@ -122,23 +122,23 @@ export class StreamManager extends Map<string, Stream> {
 						stream.thumbnailURL = entry.thumbnail_url;
 					}
 
-					if (stream.live === false) {
+					if (!stream.live) {
 						stream.live = true;
 						if (!emitted) {
-							streamsLive.push([stream as StreamLive, Object.keys(previousValues).length > 0 ? previousValues : undefined]);
+							streamsLive.push([stream as Stream & StreamLiveFields, Object.keys(previousValues).length > 0 ? previousValues : undefined]);
 							emitted = true;
 						}
 					}
 
 					if (!emitted && Object.keys(previousValues).length > 0) {
-						streamsUpdate.push([stream as StreamLive, previousValues]);
+						streamsUpdate.push([stream, previousValues]);
 						emitted = true;
 					}
 				}
 				else {
-					if (stream.live == true) {
+					if (stream.live) {
 						stream.live = false;
-						streamsOffline.push(stream as StreamOffline);
+						streamsOffline.push(stream as Stream & StreamOfflineFields);
 					}
 				}
 			}
@@ -157,15 +157,15 @@ export class StreamManager extends Map<string, Stream> {
 					stream.language = entry.language;
 					stream.thumbnailURL = entry.thumbnail_url;
 
-					if (stream.live === false) {
+					if (!stream.live) {
 						stream.live = true;
-						streamsLive.push([stream as StreamLive, undefined]);
+						streamsLive.push([stream as Stream & StreamLiveFields, undefined]);
 					}
 				}
 				else {
-					if (stream.live === true) {
+					if (stream.live) {
 						stream.live = false;
-						streamsOffline.push(stream as StreamOffline);
+						streamsOffline.push(stream as Stream & StreamOfflineFields);
 					}
 				}
 			}
@@ -179,6 +179,49 @@ export class StreamManager extends Map<string, Stream> {
 		if (streamsUpdate.length > 0)
 			Module.emit("streamsUpdate", streamsUpdate);
 		return isMap ? userID_or_streams : this.getOrCreate(userID_or_streams);
+	}
+
+	/** because broadcaster cant do a shoutout when they is not live */
+	setFromEventSubChannelShoutoutCreateData(message: EventSub.ChannelShoutoutCreate.MessageNotification) {
+		const streamsLive: ModuleEvents["streamsLive"][0][0][] = [];
+
+		const event = message.payload.event;
+		const stream = this.getOrCreate(event.broadcaster_user_id);
+		if (!stream.live) {
+			stream.live = true;
+			streamsLive.push([stream as Stream & StreamLiveFields, undefined]);
+		}
+
+		if (streamsLive.length > 0)
+			Module.emit("streamsLive", streamsLive);
+	}
+
+	setFromEventSubStreamOnlineData(message: EventSub.StreamOnline.MessageNotification) {
+		const streamsLive: ModuleEvents["streamsLive"][0][0][] = [];
+
+		const event = message.payload.event;
+		const stream = this.getOrCreate(event.broadcaster_user_id);
+		if (!stream.live) {
+			stream.live = true;
+			streamsLive.push([stream as Stream & StreamLiveFields, undefined]);
+		}
+
+		if (streamsLive.length > 0)
+			Module.emit("streamsLive", streamsLive);
+	}
+
+	setFromEventSubStreamOfflineData(message: EventSub.StreamOffline.MessageNotification) {
+		const streamsOffline: ModuleEvents["streamsOffline"][0][0][] = [];
+
+		const event = message.payload.event;
+		const stream = this.getOrCreate(event.broadcaster_user_id);
+		if (stream.live) {
+			stream.live = false;
+			streamsOffline.push(stream as Stream & StreamOfflineFields);
+		}
+
+		if (streamsOffline.length > 0)
+			Module.emit("streamsOffline", streamsOffline);
 	}
 }
 

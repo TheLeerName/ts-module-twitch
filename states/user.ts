@@ -1,4 +1,4 @@
-import Module, { type UsersFetchOptions } from "../index.js";
+import Module, { type UserManager, type UsersFetchOptions } from "../index.js";
 import type { Helix } from "twitch.ts";
 
 export class User implements Partial<Pick<Helix.GetUsers.User, "id" | "login" | "description">> {
@@ -34,12 +34,11 @@ export class User implements Partial<Pick<Helix.GetUsers.User, "id" | "login" | 
 	get stream() {
 		return Module.streams.getOrCreate(this.id);
 	}
-	get manager() {
-		return Module.users;
-	}
 
-	constructor(id: string) {
+	readonly manager: UserManager;
+	constructor(manager: UserManager, id: string) {
 		this.id = id;
+		this.manager = manager;
 	}
 
 	isCached(): this is UserCached {
@@ -52,6 +51,9 @@ export class User implements Partial<Pick<Helix.GetUsers.User, "id" | "login" | 
 		return !this.available;
 	}
 
+	getNameAndID() {
+		return this.manager.getNameOrID(this);
+	}
 	getVODSavingTime(): number {
 		switch(this.broadcasterType) {
 			case "partner":   return 5184000000; // 60 days in ms

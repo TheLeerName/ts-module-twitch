@@ -14,14 +14,18 @@ export class UserManager extends Map<string, User> {
 		let user = this.get(user_id) as _User | undefined;
 		if (user != null) return user;
 
-		user = new User(user_id) as _User;
+		user = new User(this, user_id) as _User;
 		this.set(user.id, user);
 		return user;
 	}
-
 	getFirstByLogin(login: string) {
 		for (const user of this.values()) if (user.login != null && user.login === login) return user;
 		return undefined;
+	}
+
+	getNameOrID(_user: User | string) {
+		const user = typeof _user === "string" ? this.get(_user) : _user;
+		return user?.name != null ? `${user.name} ${user.id}` : (typeof _user === "string" ? _user : _user.id);
 	}
 
 	async search(options: Omit<Helix.SearchChannels.RequestQueryParameters, "after" | "first"> & { first: 1 }): Promise<UsersSearchResult>;
@@ -228,48 +232,43 @@ export class UserManager extends Map<string, User> {
 		return isMap ? userID_or_users : this.getOrCreate(userID_or_users);
 	}
 
-	setFromChannelChatMessageEvent(event: EventSub.ChannelChatMessage.PayloadEvent) {
+	setFromEventSubData(...objects: [string[], ...({ [k: string]: any; } | null | undefined)[]][]) {
 		const usersUpdate: ModuleEvents["usersUpdate"][0][0][] = [];
-		for (const prefix of ["broadcaster", "source_broadcaster", "chatter"]) {
-			const user_id: string | null = (event as any)[`${prefix}_user_id`];
-			if (user_id == null) return;
+		for (const [prefixes, ...events] of objects) {
+			for (const event of events) {
+				if (event == null || Object.keys(event).length < 1) continue;
 
-			const previousValues: UserPreviousValues = {};
-			const user_login: string = (event as any)[`${prefix}_user_login`];
-			const user_name: string = (event as any)[`${prefix}_user_name`];
+				for (const prefix of prefixes) {
+					const user_id: string | undefined = event[`${prefix}_user_id`];
+					if (user_id == null) return;
 
-			const user = this.getOrCreate(user_id);
-			if (user.isCached()) {
-				if (user.login !== user_login) {
-					previousValues["login"] = user.login;
-					user.login = user_login;
+					const previousValues: UserPreviousValues = {};
+					const user_login: string | undefined = event[`${prefix}_user_login`];
+					const user_name: string | undefined = event[`${prefix}_user_name`];
+
+					const user = this.getOrCreate(user_id);
+					if (user.isCached()) {
+						if (user_login != null && user.login !== user_login) {
+							previousValues["login"] = user.login;
+							user.login = user_login;
+						}
+						if (user_name != null && user.name !== user_name) {
+							previousValues["name"] = user.name;
+							user.name = user_name;
+						}
+
+						if (Object.keys(previousValues).length > 0)
+							usersUpdate.push([user, previousValues]);
+					}
+					else {
+						if (user_login != null)
+							user.login = user_login;
+						if (user_name != null)
+							user.name = user_name;
+					}
 				}
-				if (user.name !== user_name) {
-					previousValues["name"] = user.name;
-					user.name = user_name;
-				}
-
-				if (Object.keys(previousValues).length > 0)
-					usersUpdate.push([user, previousValues]);
-			}
-			else {
-				user.login = user_login;
-				user.name = user_name;
 			}
 		}
-		const broadcaster = this.getOrCreate(event.broadcaster_user_id);
-		broadcaster.login = event.broadcaster_user_login;
-		broadcaster.name = event.broadcaster_user_name;
-
-		if (event.source_broadcaster_user_id) {
-			const source_broadcaster = this.getOrCreate(event.source_broadcaster_user_id);
-			source_broadcaster.login = event.source_broadcaster_user_login!;
-			source_broadcaster.name = event.source_broadcaster_user_name!;
-		}
-
-		const chatter = this.getOrCreate(event.chatter_user_id);
-		chatter.login = event.chatter_user_login;
-		chatter.name = event.chatter_user_name;
 
 		if (usersUpdate.length > 0)
 			Module.emit("usersUpdate", usersUpdate);
