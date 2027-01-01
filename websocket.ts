@@ -159,10 +159,16 @@ export default class WebSocket extends Twitch.EventSub.WebSocket {
 		this.resolveSessionWelcome?.();
 		this.resolveSessionWelcome = undefined;
 		this.sessionWelcomePromise = undefined;
-		const args = {
-			subscriptions: this.subscriptions.size > 0 ? `Size: ${this.subscriptions.size} | ${Array.from(this.subscriptions.values()).map(v => `${v.type}[${JSON.stringify(v.condition)}]`).join(", ")}` : undefined,
-			totalCost: this.subscriptions.getTotalCost(),
-		};
+		const args: Record<string, any> = {};
+		if (this.subscriptions.size > 0) {
+			for (const sub of this.subscriptions.values()) {
+				const type = `${sub.type}["<${Object.keys(sub.condition).join(">, <")}>"]`;
+				args[type] ??= [];
+				args[type].push(`${Object.values(sub.condition).join(", ")}`);
+			}
+			args.size = this.subscriptions.size;
+			args.totalCost = this.subscriptions.getTotalCost();
+		}
 		if (isReconnectedByTwitch || !isFirstSession)
 			Module.log.info("EventSub WS reconnected", {args});
 		else
