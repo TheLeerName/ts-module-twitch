@@ -27,7 +27,7 @@ export class AuthorizationState {
 		}));
 		if (!result.ok) {
 			this.refresh_token = "";
-			return Module.fatalWithDisabling(`Module was disabled`, {causedBy: "Refreshing token failed", ...result});
+			return Module.fatalWithDisabling(`Module was disabled`, {causedBy: "Refreshing token failed", args: result});
 		}
 
 		this.token = result.access_token;
@@ -53,11 +53,11 @@ export class AuthorizationState {
 		}
 		if (result.user_id == null || result.login == null) {
 			this.refresh_token = "";
-			return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Gotten token from validating is not user access token`});
+			return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Gotten token from validating is not user access token`, args: result});
 		}
 		if ((result.scopes ?? []).sort().join("") !== Module.scopes.sort().join("")) {
 			this.refresh_token = "";
-			return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Gotten token from validating has incorrect scopes`});
+			return Module.fatalWithDisabling(`Module was disabled`, {causedBy: `Gotten token from validating has incorrect scopes`, args: result});
 		}
 
 		this.user_id = result.user_id;
